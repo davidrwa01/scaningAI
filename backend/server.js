@@ -26,7 +26,8 @@ app.use(express.json({ limit: "15mb" }));
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.8-flash-lite";
+const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
+const ATTEMPT_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 25_000);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -40,10 +41,30 @@ function isRetryableError(err) {
     status === 504 ||
     status === "UNAVAILABLE" ||
     status === "RESOURCE_EXHAUSTED" ||
+    err?.name === "AbortError" ||
     causeCode === "UND_ERR_HEADERS_TIMEOUT" ||
+    causeCode === "UND_ERR_CONNECT_TIMEOUT" ||
     causeCode === "UND_ERR_SOCKET" ||
     err?.message?.includes("fetch failed")
   );
+}
+
+async function callGeminiWithTimeout(modelName, contents, schemaConfig) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
+
+  try {
+    return await ai.models.generateContent({
+      model: modelName,
+      contents,
+      config: {
+        ...schemaConfig,
+        abortSignal: controller.signal,
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function generateChartAnalysis({ imageBase64, mimeType, notes }) {
@@ -59,7 +80,7 @@ async function generateChartAnalysis({ imageBase64, mimeType, notes }) {
 
   const schemaConfig = {
     responseMimeType: "application/json",
-    maxOutputTokens: 1200,
+    maxOutputTokens: 750,
     responseSchema: {
       type: Type.OBJECT,
       properties: {
@@ -126,11 +147,7 @@ async function generateChartAnalysis({ imageBase64, mimeType, notes }) {
   for (const modelName of modelsToTry) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents,
-          config: schemaConfig,
-        });
+        const response = await callGeminiWithTimeout(modelName, contents, schemaConfig);
 
         try {
           return JSON.parse(response.text);
@@ -145,10 +162,14 @@ async function generateChartAnalysis({ imageBase64, mimeType, notes }) {
         if (!isRetryableError(err)) {
           throw err;
         }
-        const backoffMs = attempt * 1000;
+        const status = err?.status || err?.code;
+        const backoffMs =
+          status === 429 || status === "RESOURCE_EXHAUSTED"
+            ? attempt * 2000
+            : attempt * 500;
         console.warn(
           `Scan retry on ${modelName} (attempt ${attempt}): ${
-            err?.status || err?.cause?.code || err?.message
+            status || err?.cause?.code || err?.message
           } — waiting ${backoffMs}ms`
         );
         await sleep(backoffMs);

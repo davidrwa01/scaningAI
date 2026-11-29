@@ -1,3 +1,4 @@
+import { getFirestore } from "firebase-admin/firestore";
 import admin from "firebase-admin";
 import fs from "fs";
 import path from "path";
@@ -29,5 +30,10 @@ if (!admin.apps.length) {
   }
 }
 
-export const db = admin.firestore();
+export const db = getFirestore();
+db.settings({
+  preferRest: true,
+  ignoreUndefinedProperties: true,
+});
+
 export const auth = admin.auth();
