@@ -1,41 +1,59 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   onAuthStateChanged,
   signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut,
 } from "firebase/auth";
 import { auth, googleProvider } from "./firebase";
+import { useTheme } from "./ThemeProvider";
 import {
+  Activity,
   CandlestickChart,
+  Copy,
+  Facebook,
+  History,
+  Instagram,
+  LayoutDashboard,
+  Loader2,
+  LockKeyhole,
+  LogOut,
+  Menu,
+  Moon,
+  ScanLine,
+  Sparkles,
+  Sun,
   Upload,
   Users,
-  LogOut,
-  CheckCircle2,
-  XCircle,
-  Loader2,
-  Copy,
-  History,
-  Sparkles,
-  Lock,
+  X,
+  Youtube,
+  Music2,
 } from "lucide-react";
+import UserDashboard from "./UserDashboard.jsx";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+const AdminDashboard = lazy(() => import("./AdminDashboard.jsx"));
+const API_URL = (
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? "http://localhost:5000" : "")
+).replace(/\/+$/, "");
 
 export default function App() {
+  const { theme, toggleTheme } = useTheme();
   const [fbUser, setFbUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState("scanner"); // "scanner" | "history" | "admin"
-
-  // Auth form states
+  const [activeTab, setActiveTab] = useState("dashboard");
+  const [dashboardView, setDashboardView] = useState("overview");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
+  const [forgotPassword, setForgotPassword] = useState(false);
+  const [resetEmailSent, setResetEmailSent] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
-
-  // Scanner states
   const [imagePreview, setImagePreview] = useState(null);
   const [imagePayload, setImagePayload] = useState(null);
   const [notes, setNotes] = useState("");
@@ -43,43 +61,42 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [scanError, setScanError] = useState("");
   const [history, setHistory] = useState([]);
-
-  // Admin states
-  const [allUsers, setAllUsers] = useState([]);
-  const [userSearch, setUserSearch] = useState("");
-  const [adminLoading, setAdminLoading] = useState(false);
-
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   const fileInputRef = useRef(null);
 
-  // Sync Firebase Auth with Backend Profile
   const syncProfile = async (user) => {
     setAuthLoading(true);
     try {
       const token = await user.getIdToken(true);
-      const res = await fetch(`${API_URL}/api/me`, {
+      const response = await fetch(`${API_URL}/api/me`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await response.json();
+      if (!response.ok) {
         setProfile(null);
-        setAuthError(data.error || `Failed to load user profile (${res.status}).`);
+        setAuthError(data.error || `Failed to load user profile (${response.status}).`);
         return;
       }
       setAuthError("");
       setProfile(data.user);
-    } catch (err) {
-      console.error("Profile sync failed:", err);
+    } catch (error) {
+      console.error("Profile sync failed:", error);
       setProfile(null);
-      setAuthError("Cannot reach backend server. Check that it is running on port 5000.");
+      setAuthError(
+        `Cannot reach the backend at ${API_URL}. Verify it is running and VITE_API_URL is correct.`
+      );
     } finally {
       setAuthLoading(false);
     }
   };
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFbUser(user);
-      setActiveTab("scanner");
+      setActiveTab("dashboard");
+      setDashboardView("overview");
+      setSidebarOpen(false);
       if (user) {
         syncProfile(user);
       } else {
@@ -87,47 +104,8 @@ export default function App() {
         setAuthLoading(false);
       }
     });
-    return () => unsub();
+    return () => unsubscribe();
   }, []);
-
-  // Support Ctrl+V image paste anywhere on scanner tab
-  useEffect(() => {
-    const handlePaste = (e) => {
-      if (activeTab !== "scanner" || (!profile?.isApproved && profile?.role !== "admin")) return;
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of items) {
-        if (item.type.startsWith("image/")) {
-          processFile(item.getAsFile());
-        }
-      }
-    };
-    window.addEventListener("paste", handlePaste);
-    return () => window.removeEventListener("paste", handlePaste);
-  }, [activeTab, profile]);
-
-  const handleEmailAuth = async (e) => {
-    e.preventDefault();
-    setAuthError("");
-    try {
-      if (isRegister) {
-        await createUserWithEmailAndPassword(auth, email.trim(), password);
-      } else {
-        await signInWithEmailAndPassword(auth, email.trim(), password);
-      }
-    } catch (err) {
-      setAuthError(`${err.code ? `[${err.code}] ` : ""}${err.message.replace("Firebase:", "").trim()}`);
-    }
-  };
-
-  const handleGoogleAuth = async () => {
-    setAuthError("");
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      setAuthError(`${err.code ? `[${err.code}] ` : ""}${err.message.replace("Firebase:", "").trim()}`);
-    }
-  };
 
   const processFile = (file) => {
     if (!file) return;
@@ -135,13 +113,26 @@ export default function App() {
     reader.onload = () => {
       const dataUrl = reader.result;
       setImagePreview(dataUrl);
-      const base64 = dataUrl.split(",")[1];
-      setImagePayload({ base64, mimeType: file.type });
+      setImagePayload({ base64: dataUrl.split(",")[1], mimeType: file.type });
       setResult(null);
       setScanError("");
     };
+    reader.onerror = () => setScanError("Could not read the selected image. Please try another file.");
     reader.readAsDataURL(file);
   };
+
+  useEffect(() => {
+    const handlePaste = (event) => {
+      if (activeTab !== "scanner" || (!profile?.isApproved && profile?.role !== "admin")) return;
+      const items = event.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith("image/")) processFile(item.getAsFile());
+      }
+    };
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [activeTab, profile]);
 
   const runScan = async () => {
     if (!imagePayload || !fbUser) return;
@@ -149,7 +140,7 @@ export default function App() {
     setScanError("");
     try {
       const token = await fbUser.getIdToken();
-      const res = await fetch(`${API_URL}/api/scan`, {
+      const response = await fetch(`${API_URL}/api/scan`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -161,11 +152,16 @@ export default function App() {
           notes,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Scan failed");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Scan failed.");
       setResult(data.analysis);
-    } catch (err) {
-      setScanError(err.message);
+      setProfile((current) => current ? {
+        ...current,
+        scanCount: (Number(current.scanCount) || 0) + 1,
+        lastScanAt: new Date().toISOString(),
+      } : current);
+    } catch (error) {
+      setScanError(error.message);
     } finally {
       setScanning(false);
     }
@@ -173,549 +169,436 @@ export default function App() {
 
   const fetchHistory = async () => {
     if (!fbUser) return;
+    setHistoryLoading(true);
+    setHistoryError("");
     try {
       const token = await fbUser.getIdToken();
-      const res = await fetch(`${API_URL}/api/history`, {
+      const response = await fetch(`${API_URL}/api/history`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      if (res.ok) setHistory(data.scans);
-    } catch (err) {
-      console.error("Failed to fetch history:", err);
-    }
-  };
-
-  const fetchAdminUsers = async () => {
-    if (!fbUser || profile?.role !== "admin") return;
-    setAdminLoading(true);
-    try {
-      const token = await fbUser.getIdToken();
-      const res = await fetch(`${API_URL}/api/admin/users`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (res.ok) setAllUsers(data.users);
-    } catch (err) {
-      console.error("Failed to fetch admin users:", err);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not load scan history.");
+      setHistory(data.scans);
+    } catch (error) {
+      console.error("Failed to fetch history:", error);
+      setHistoryError(error.message);
     } finally {
-      setAdminLoading(false);
-    }
-  };
-
-  const toggleUserAccess = async (uid, currentStatus) => {
-    try {
-      const token = await fbUser.getIdToken();
-      const res = await fetch(`${API_URL}/api/admin/users/${uid}/access`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ isApproved: !currentStatus }),
-      });
-      if (res.ok) {
-        setAllUsers((prev) =>
-          prev.map((u) => (u.uid === uid ? { ...u, isApproved: !currentStatus } : u))
-        );
-      }
-    } catch (err) {
-      console.error("Failed to toggle user access:", err);
+      setHistoryLoading(false);
     }
   };
 
   useEffect(() => {
-    if (!profile) return;
-    if (activeTab === "history") fetchHistory();
-    if (activeTab === "admin") fetchAdminUsers();
-  }, [activeTab, profile]);
+    if ((activeTab === "dashboard" || activeTab === "history") && profile) fetchHistory();
+  }, [activeTab, profile, fbUser]);
+
+  const handleEmailAuth = async (event) => {
+    event.preventDefault();
+    setAuthError("");
+    try {
+      if (isRegister) {
+        await createUserWithEmailAndPassword(auth, email.trim(), password);
+      } else {
+        await signInWithEmailAndPassword(auth, email.trim(), password);
+      }
+    } catch (error) {
+      setAuthError(`${error.code ? `[${error.code}] ` : ""}${error.message.replace("Firebase:", "").trim()}`);
+    }
+  };
+
+  const handleGoogleAuth = async () => {
+    setAuthError("");
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      setAuthError(`${error.code ? `[${error.code}] ` : ""}${error.message.replace("Firebase:", "").trim()}`);
+    }
+  };
+
+  const handlePasswordReset = async (event) => {
+    event.preventDefault();
+    setAuthError("");
+    setResetEmailSent(false);
+    setResetLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setResetEmailSent(true);
+    } catch (error) {
+      console.error("Password reset request failed:", error);
+      setAuthError(
+        `${error.code ? `[${error.code}] ` : ""}${error.message.replace("Firebase:", "").trim()}`
+      );
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
+  const navigateTo = (tab) => {
+    setActiveTab(tab);
+    if (tab === "dashboard") setDashboardView("overview");
+    setSidebarOpen(false);
+  };
+
+  const navigateDashboard = (view) => {
+    setActiveTab("dashboard");
+    setDashboardView(view);
+    setSidebarOpen(false);
+  };
 
   if (authLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950">
-        <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
-      </div>
-    );
+    return <div className="screen-center" role="status" aria-label="Loading">
+      <Loader2 className="icon spin loading-icon" />
+    </div>;
   }
 
-  // ==================== LOGIN / REGISTER VIEW ====================
   if (!fbUser || !profile) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-slate-950">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="p-2.5 rounded-xl bg-amber-400/10 border border-amber-400/30">
-              <CandlestickChart className="w-7 h-7 text-amber-400" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-white">scaningAI</h1>
-              <p className="text-xs text-slate-400">Private Forex & SyntX Chart Intelligence</p>
-            </div>
-          </div>
-
-          {authError && (
-            <div className="mb-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-sm">
-              {authError}
+      <div className="auth-screen">
+        <section className="auth-panel">
+          <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
+          <h1>{forgotPassword ? "Reset your password" : isRegister ? "Create your account" : "Welcome back"}</h1>
+          <p className="muted auth-subtitle">
+            {forgotPassword ? "Enter your account email and we’ll send a reset link." : "Private forex chart intelligence"}
+          </p>
+          {authError && <div className="inline-error">{authError}</div>}
+          {resetEmailSent && (
+            <div className="inline-success" role="status">
+              If an account exists for <strong>{email.trim()}</strong>, password reset instructions have been sent.
             </div>
           )}
-
-          <form onSubmit={handleEmailAuth} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Email</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="trader@example.com"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 text-white focus:outline-none focus:border-amber-400"
-              />
+          {fbUser && (
+            <div className="auth-retry">
+              <button className="button button-primary button-full" onClick={() => syncProfile(fbUser)}>
+                Retry backend connection
+              </button>
+              <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
+                Sign out
+              </button>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Password</label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 text-white focus:outline-none focus:border-amber-400"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold transition cursor-pointer"
-            >
-              {isRegister ? "Create Account" : "Sign In"}
-            </button>
-          </form>
-
-          <div className="my-5 flex items-center gap-3 text-xs text-slate-500">
-            <div className="h-px flex-1 bg-slate-800" />
-            OR
-            <div className="h-px flex-1 bg-slate-800" />
-          </div>
-
-          <button
-            onClick={handleGoogleAuth}
-            className="w-full py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-medium transition cursor-pointer"
-          >
-            Continue with Google
-          </button>
-
-          <p className="mt-6 text-center text-sm text-slate-400">
-            {isRegister ? "Already have an account?" : "Need an account?"}{" "}
-            <button
-              onClick={() => {
-                setIsRegister(!isRegister);
-                setAuthError("");
-              }}
-              className="text-amber-400 hover:underline font-medium cursor-pointer"
-            >
-              {isRegister ? "Sign In" : "Register"}
-            </button>
-          </p>
-        </div>
+          )}
+          {forgotPassword ? (
+            <>
+              <form onSubmit={handlePasswordReset} className="auth-form">
+                <label>Email
+                  <input type="email" required autoComplete="email" value={email}
+                    onChange={(event) => setEmail(event.target.value)} placeholder="trader@example.com" />
+                </label>
+                <button type="submit" className="button button-primary button-full" disabled={resetLoading}>
+                  {resetLoading ? <><Loader2 className="icon spin" /> Sending reset link…</> : "Send reset link"}
+                </button>
+              </form>
+              <p className="auth-switch">
+                Remembered your password?{" "}
+                <button onClick={() => { setForgotPassword(false); setResetEmailSent(false); setAuthError(""); }}>
+                  Back to sign in
+                </button>
+              </p>
+            </>
+          ) : (
+            <>
+              <form onSubmit={handleEmailAuth} className="auth-form">
+                <label>Email
+                  <input type="email" required autoComplete="email" value={email}
+                    onChange={(event) => setEmail(event.target.value)} placeholder="trader@example.com" />
+                </label>
+                <label>Password
+                  <input type="password" required autoComplete={isRegister ? "new-password" : "current-password"}
+                    value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" />
+                </label>
+                {!isRegister && (
+                  <button type="button" className="forgot-password-link" onClick={() => {
+                    setForgotPassword(true);
+                    setResetEmailSent(false);
+                    setAuthError("");
+                  }}>
+                    Forgot password?
+                  </button>
+                )}
+                <button type="submit" className="button button-primary button-full">
+                  {isRegister ? "Create account" : "Sign in"}
+                </button>
+              </form>
+              <div className="auth-divider"><span />or<span /></div>
+              <button onClick={handleGoogleAuth} className="button button-secondary button-full google-auth-button">
+                <GoogleLogo /> Continue with Google
+              </button>
+              <p className="auth-switch">
+                {isRegister ? "Already have an account?" : "Need an account?"}{" "}
+                <button onClick={() => {
+                  setIsRegister(!isRegister);
+                  setForgotPassword(false);
+                  setResetEmailSent(false);
+                  setAuthError("");
+                }}>
+                  {isRegister ? "Sign in" : "Register"}
+                </button>
+              </p>
+            </>
+          )}
+          <ThemeButton theme={theme} toggleTheme={toggleTheme} />
+        </section>
       </div>
     );
   }
 
-  // ==================== PENDING APPROVAL VIEW ====================
   if (!profile.isApproved && profile.role !== "admin") {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-slate-950">
-        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center">
-          <div className="w-14 h-14 mx-auto mb-4 rounded-full bg-amber-400/10 border border-amber-400/30 flex items-center justify-center">
-            <Lock className="w-7 h-7 text-amber-400" />
-          </div>
-          <h2 className="text-xl font-bold text-white mb-2">Approval Required</h2>
-          <p className="text-sm text-slate-400 mb-6 leading-relaxed">
-            Your account (<span className="text-slate-200">{profile.email}</span>) is registered,
-            but scanning access must be enabled by the administrator first.
+      <div className="approval-screen">
+        <section className="approval-panel">
+          <img className="approval-logo" src="/logo.png" alt="SMART-KORAFX" />
+          <div className="approval-mark"><LockKeyhole /></div>
+          <p className="eyebrow">ACCOUNT STATUS</p>
+          <h1>Waiting for approval</h1>
+          <p className="muted">
+            Your account <strong>{profile.email}</strong> is registered. An administrator needs to approve your access before you can scan charts.
           </p>
-          <div className="flex gap-3 justify-center">
-            <button
-              onClick={() => syncProfile(fbUser)}
-              className="px-4 py-2 rounded-lg bg-amber-400 text-slate-950 font-semibold text-sm hover:bg-amber-300 cursor-pointer"
-            >
-              Refresh Status
-            </button>
-            <button
-              onClick={() => signOut(auth)}
-              className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-sm hover:bg-slate-700 cursor-pointer"
-            >
-              Sign Out
-            </button>
+          <a className="button button-whatsapp" href="https://wa.me/250799387258" target="_blank" rel="noreferrer">
+            <WhatsAppLogo /> Contact admin on WhatsApp
+          </a>
+          <div className="approval-actions">
+            <button className="button button-primary" onClick={() => syncProfile(fbUser)}>Refresh status</button>
+            <button className="button button-secondary" onClick={() => signOut(auth)}>Sign out</button>
           </div>
-        </div>
+          <EducationalDisclaimer />
+          <ThemeButton theme={theme} toggleTheme={toggleTheme} />
+        </section>
       </div>
     );
   }
 
-  // ==================== MAIN APP SHELL ====================
-  const filteredUsers = allUsers.filter(
-    (u) =>
-      u.email?.toLowerCase().includes(userSearch.toLowerCase()) ||
-      u.displayName?.toLowerCase().includes(userSearch.toLowerCase())
-  );
-
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Top Navbar */}
-      <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur sticky top-0 z-20">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <CandlestickChart className="w-6 h-6 text-amber-400" />
-            <span className="font-bold text-lg tracking-tight">scaningAI</span>
-            {profile.role === "admin" && (
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-400 border border-amber-400/30">
-                ADMIN
-              </span>
-            )}
-          </div>
-
-          <nav className="flex items-center gap-1 sm:gap-2">
-            <button
-              onClick={() => setActiveTab("scanner")}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 cursor-pointer ${
-                activeTab === "scanner"
-                  ? "bg-amber-400 text-slate-950"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <Sparkles className="w-4 h-4" />
-              Scanner
-            </button>
-
-            <button
-              onClick={() => setActiveTab("history")}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 cursor-pointer ${
-                activeTab === "history"
-                  ? "bg-amber-400 text-slate-950"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <History className="w-4 h-4" />
-              History
-            </button>
-
-            {profile.role === "admin" && (
-              <button
-                onClick={() => setActiveTab("admin")}
-                className={`px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 cursor-pointer ${
-                  activeTab === "admin"
-                    ? "bg-amber-400 text-slate-950"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <Users className="w-4 h-4" />
-                Users
-              </button>
-            )}
-
-            <button
-              onClick={() => signOut(auth)}
-              title="Sign Out"
-              className="ml-2 p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </nav>
-        </div>
+    <div className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigateTo("dashboard"); }}>
+          <img src="/logo.png" alt="" className="brand-logo" />
+          <span className="brand-name">SMART-KORAFX</span>
+          {profile.role === "admin" && <span className="role-badge admin">ADMIN</span>}
+        </a>
+        <button
+          className="icon-button sidebar-menu-toggle"
+          onClick={() => setSidebarOpen((open) => !open)}
+          aria-label={sidebarOpen ? "Close navigation" : "Open navigation"}
+          aria-expanded={sidebarOpen}
+          aria-controls="app-sidebar"
+        >
+          {sidebarOpen ? <X className="icon" /> : <Menu className="icon" />}
+        </button>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 py-8">
-        {/* ==================== TAB 1: CHART SCANNER ==================== */}
+      <div className={`app-layout ${sidebarOpen ? "sidebar-open" : ""}`}>
+        {sidebarOpen && <button className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-label="Close navigation" />}
+        <aside className="app-sidebar" id="app-sidebar" aria-label="Workspace navigation">
+          <p className="sidebar-label">Workspace</p>
+          <button className={`sidebar-link ${activeTab === "dashboard" && dashboardView === "overview" ? "active" : ""}`}
+            onClick={() => navigateDashboard("overview")}><LayoutDashboard className="icon" /> Dashboard</button>
+          <button className={`sidebar-link sidebar-detail-link ${activeTab === "dashboard" && dashboardView === "activity" ? "active" : ""}`}
+            onClick={() => navigateDashboard("activity")}><Activity className="icon" /> Daily activity</button>
+          <button className={`sidebar-link sidebar-detail-link ${activeTab === "dashboard" && dashboardView === "account" ? "active" : ""}`}
+            onClick={() => navigateDashboard("account")}><Users className="icon" /> Account information</button>
+          <button className={`sidebar-link sidebar-detail-link ${activeTab === "dashboard" && dashboardView === "recent" ? "active" : ""}`}
+            onClick={() => navigateDashboard("recent")}><History className="icon" /> Recent scans</button>
+          <button className={`sidebar-link ${activeTab === "scanner" ? "active" : ""}`}
+            onClick={() => navigateTo("scanner")}><ScanLine className="icon" /> Chart scanner</button>
+          <button className={`sidebar-link ${activeTab === "history" ? "active" : ""}`}
+            onClick={() => navigateTo("history")}><History className="icon" /> Scan history</button>
+          {profile.role === "admin" && (
+            <button className={`sidebar-link ${activeTab === "admin" ? "active" : ""}`}
+              onClick={() => navigateTo("admin")}><Users className="icon" /> Admin tools</button>
+          )}
+          <div className="sidebar-bottom">
+            <div className="sidebar-appearance">
+              <span>Appearance</span>
+              <ThemeButton theme={theme} toggleTheme={toggleTheme} />
+            </div>
+            <button className="sidebar-link sidebar-signout" onClick={() => {
+              setSidebarOpen(false);
+              signOut(auth);
+            }}>
+              <LogOut className="icon" /> Sign out
+            </button>
+          </div>
+        </aside>
+
+        <main className="main-content">
+        {activeTab === "dashboard" && (
+          <UserDashboard
+            profile={profile}
+            view={dashboardView}
+            scans={history}
+            loading={historyLoading}
+            error={historyError}
+            onRefresh={fetchHistory}
+            onOpenScanner={() => navigateTo("scanner")}
+            onOpenHistory={() => navigateTo("history")}
+          />
+        )}
         {activeTab === "scanner" && (
-          <div className="grid lg:grid-cols-2 gap-8">
-            {/* Left Column: Upload */}
-            <div className="space-y-4">
-              <div
-                onClick={() => fileInputRef.current?.click()}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  processFile(e.dataTransfer.files[0]);
-                }}
-                className="border-2 border-dashed border-slate-800 hover:border-amber-400/60 rounded-2xl p-6 bg-slate-900/50 transition cursor-pointer flex flex-col items-center justify-center min-h-[300px]"
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => processFile(e.target.files[0])}
-                />
-                {imagePreview ? (
-                  <img
-                    src={imagePreview}
-                    alt="Chart preview"
-                    className="max-h-72 rounded-xl object-contain"
-                  />
-                ) : (
-                  <div className="text-center">
-                    <Upload className="w-10 h-10 text-amber-400 mx-auto mb-3" />
-                    <p className="font-semibold text-slate-200">
-                      Upload, Drag & Drop, or Paste (Ctrl+V) Chart
-                    </p>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Supports MT5, TradingView, and Weltrade screenshots
-                    </p>
-                  </div>
-                )}
+          <section className="scanner-page">
+            <div className="page-heading">
+              <div><p className="eyebrow">SMART-KORAFX</p><h1>Chart scanner</h1>
+                <p className="muted">Upload a chart to review market structure and trade levels.</p></div>
+              <div className="scan-count"><Activity className="icon" /><span><strong className="tabular">{Number(profile.scanCount) || 0}</strong> scans</span></div>
+            </div>
+            <div className="scanner-grid">
+              <div className="scanner-controls">
+                <button className={`upload-zone ${imagePreview ? "has-image" : ""}`}
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => { event.preventDefault(); processFile(event.dataTransfer.files[0]); }}>
+                  <input ref={fileInputRef} type="file" accept="image/*" className="visually-hidden"
+                    onChange={(event) => processFile(event.target.files[0])} />
+                  {imagePreview ? <img src={imagePreview} alt="Selected chart preview" /> : (
+                    <span className="upload-prompt"><span className="upload-icon"><Upload /></span>
+                      <strong>Choose a chart image</strong><span>Browse, drag and drop, or paste a chart</span>
+                      <small>JPG, PNG, and other image formats</small></span>
+                  )}
+                </button>
+                <label className="notes-field">
+                  <span>Notes <span className="muted">(optional)</span></span>
+                  <input value={notes} onChange={(event) => setNotes(event.target.value)}
+                    placeholder="Pair, session, or market context…" />
+                </label>
+                <button className="button button-primary button-full scan-button"
+                  onClick={runScan} disabled={!imagePayload || scanning}>
+                  {scanning ? <><Loader2 className="icon spin" /> Analyzing chart…</> : <><Sparkles className="icon" /> Analyze chart</>}
+                </button>
+                {scanError && <div className="inline-error">{scanError}</div>}
               </div>
-
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Optional: Add pair, session, or bias notes (e.g., XAUUSD London open)..."
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-amber-400"
-              />
-
-              <button
-                onClick={runScan}
-                disabled={!imagePayload || scanning}
-                className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-bold flex items-center justify-center gap-2 transition cursor-pointer"
-              >
-                {scanning ? (
-                  <>
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    Scanning Market Structure...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-5 h-5" />
-                    Analyze Chart with AI
-                  </>
-                )}
-              </button>
-
-              {scanError && (
-                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-sm">
-                  {scanError}
-                </div>
-              )}
+              <AnalysisPanel result={result} />
             </div>
-
-            {/* Right Column: AI Results */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6">
-              {!result ? (
-                <div className="h-full min-h-[300px] flex flex-col items-center justify-center text-center text-slate-500">
-                  <CandlestickChart className="w-12 h-12 mb-3 opacity-30" />
-                  <p className="text-sm">Upload a chart and run the scanner to view trade levels.</p>
-                </div>
-              ) : (
-                <div className="space-y-5">
-                  <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-                    <div>
-                      <h2 className="text-2xl font-bold text-white">
-                        {result.symbol}{" "}
-                        <span className="text-sm font-normal text-slate-400">
-                          • {result.timeframe}
-                        </span>
-                      </h2>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Structure: {result.trend} ({result.confidence})
-                      </p>
-                    </div>
-                    <span
-                      className={`px-3 py-1 rounded-full text-xs font-bold ${
-                        result.bias === "BULLISH"
-                          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                          : result.bias === "BEARISH"
-                          ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
-                          : "bg-slate-700 text-slate-300"
-                      }`}
-                    >
-                      {result.bias}
-                    </span>
-                  </div>
-
-                  {/* Trade Levels Grid */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <LevelBox label="Entry Zone" value={result.entryZone} accent="text-amber-400" />
-                    <LevelBox label="Stop Loss" value={result.stopLoss} accent="text-rose-400" />
-                    <LevelBox
-                      label="Take Profit 1"
-                      value={result.takeProfit1}
-                      accent="text-emerald-400"
-                    />
-                    <LevelBox
-                      label="Take Profit 2"
-                      value={result.takeProfit2}
-                      accent="text-emerald-400"
-                    />
-                  </div>
-
-                  <div>
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                      Detected Patterns & Liquidity
-                    </h3>
-                    <div className="flex flex-wrap gap-2">
-                      {result.patterns?.map((p, i) => (
-                        <span
-                          key={i}
-                          className="text-xs px-2.5 py-1 rounded-md bg-slate-800 text-slate-200"
-                        >
-                          {p}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                      Analyst Breakdown
-                    </h3>
-                    <p className="text-sm text-slate-300 leading-relaxed">{result.reasoning}</p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+            <EducationalDisclaimer />
+          </section>
         )}
 
-        {/* ==================== TAB 2: SCAN HISTORY ==================== */}
         {activeTab === "history" && (
-          <div className="space-y-4">
-            <h2 className="text-xl font-bold">Recent Scans</h2>
-            {history.length === 0 ? (
-              <p className="text-sm text-slate-500">No scans recorded yet.</p>
-            ) : (
-              <div className="grid md:grid-cols-2 gap-4">
-                {history.map((item) => (
-                  <div
-                    key={item.id}
-                    className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-2"
-                  >
-                    <div className="flex justify-between items-center">
-                      <span className="font-bold text-white">
-                        {item.symbol} ({item.timeframe})
-                      </span>
-                      <span
-                        className={`text-xs font-bold px-2 py-0.5 rounded ${
-                          item.bias === "BULLISH"
-                            ? "bg-emerald-500/15 text-emerald-400"
-                            : "bg-rose-500/15 text-rose-400"
-                        }`}
-                      >
-                        {item.bias}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400">
-                      Entry: <span className="text-slate-200">{item.entryZone}</span> | SL:{" "}
-                      <span className="text-rose-400">{item.stopLoss}</span> | TP1:{" "}
-                      <span className="text-emerald-400">{item.takeProfit1}</span>
-                    </p>
-                    <p className="text-xs text-slate-400 line-clamp-2">{item.reasoning}</p>
+          <section className="history-page">
+            <div className="page-heading"><div><p className="eyebrow">YOUR ACTIVITY</p><h1>Recent scans</h1></div></div>
+            {historyError && <div className="inline-error">{historyError}</div>}
+            {!history.length && !historyError ? <p className="empty-state">No scans recorded yet.</p> : (
+              <div className="history-grid">{history.map((item) => (
+                <article className="panel history-card" key={item.id}>
+                  <div className="history-card-heading"><strong>{item.symbol} <span className="muted">{item.timeframe}</span></strong>
+                    <span className={`signal-badge ${item.bias === "BULLISH" ? "bullish" : "bearish"}`}>{item.bias}</span></div>
+                  <div className="history-levels">
+                    <span className="trade-level trade-level-entry">Entry <strong className="tabular">{item.entryZone}</strong></span>
+                    <span className="trade-level trade-level-stop">Stop loss <strong className="tabular">{item.stopLoss}</strong></span>
+                    <span className="trade-level trade-level-target">Take profit 1 <strong className="tabular">{item.takeProfit1}</strong></span>
+                    {item.takeProfit2 && <span className="trade-level trade-level-target">Take profit 2 <strong className="tabular">{item.takeProfit2}</strong></span>}
                   </div>
-                ))}
-              </div>
+                  {item.reasoning && (
+                    <details className="history-description">
+                      <summary>
+                        <span className="description-closed">Show description</span>
+                        <span className="description-open">Hide description</span>
+                      </summary>
+                      <p>{item.reasoning}</p>
+                    </details>
+                  )}
+                  {item.createdAt && <small className="muted">{formatTimestamp(item.createdAt)}</small>}
+                </article>
+              ))}</div>
             )}
-          </div>
+          </section>
         )}
 
-        {/* ==================== TAB 3: ADMIN USER CONTROL ==================== */}
         {activeTab === "admin" && profile.role === "admin" && (
-          <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-bold text-white">User Access Control</h2>
-                <p className="text-xs text-slate-400">
-                  Enable or disable friends and users from accessing the AI chart scanner.
-                </p>
-              </div>
-              <input
-                type="text"
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="Search by email or name..."
-                className="px-3.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-amber-400"
-              />
-            </div>
-
-            {adminLoading ? (
-              <Loader2 className="w-6 h-6 text-amber-400 animate-spin" />
-            ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-800 text-xs uppercase text-slate-400 bg-slate-950/50">
-                    <tr>
-                      <th className="px-4 py-3">User</th>
-                      <th className="px-4 py-3">Role</th>
-                      <th className="px-4 py-3">Scans Used</th>
-                      <th className="px-4 py-3">Scan Status</th>
-                      <th className="px-4 py-3 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {filteredUsers.map((u) => (
-                      <tr key={u.uid} className="hover:bg-slate-800/40">
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-white">{u.displayName}</div>
-                          <div className="text-xs text-slate-400">{u.email}</div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="text-xs uppercase font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300">
-                            {u.role}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-slate-300">{u.scanCount || 0}</td>
-                        <td className="px-4 py-3">
-                          {u.isApproved ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Enabled
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-400">
-                              <XCircle className="w-3.5 h-3.5" /> Disabled
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          {u.uid === profile.uid ? (
-                            <span className="text-xs text-slate-500">You (Admin)</span>
-                          ) : (
-                            <button
-                              onClick={() => toggleUserAccess(u.uid, u.isApproved)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                                u.isApproved
-                                  ? "bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 border border-rose-500/30"
-                                  : "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 border border-emerald-500/30"
-                              }`}
-                            >
-                              {u.isApproved ? "Disable Access" : "Enable Access"}
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+          <Suspense fallback={<div className="loading-state"><Loader2 className="icon spin" /> Loading admin dashboard…</div>}>
+            <AdminDashboard fbUser={fbUser} profile={profile} apiUrl={API_URL} />
+          </Suspense>
         )}
-      </main>
+        </main>
+      </div>
+      <footer className="app-footer">
+        <span className="footer-brand">SMART-KORAFX <span>·</span> AI-assisted chart intelligence</span>
+        <nav className="social-links" aria-label="Social media">
+          <span className="social-icon" title="Instagram" aria-label="Instagram"><Instagram /></span>
+          <span className="social-icon" title="Facebook" aria-label="Facebook"><Facebook /></span>
+          <a className="social-icon" href="https://www.tiktok.com/@smart_korafx" target="_blank" rel="noreferrer" title="TikTok" aria-label="SMART-KORAFX on TikTok"><Music2 /></a>
+          <a className="social-icon" href="https://www.youtube.com/@smart-korafx" target="_blank" rel="noreferrer" title="YouTube" aria-label="SMART-KORAFX on YouTube"><Youtube /></a>
+          <a className="social-icon whatsapp-social" href="https://wa.me/250799387258" target="_blank" rel="noreferrer" title="WhatsApp" aria-label="Contact SMART-KORAFX on WhatsApp">
+            <WhatsAppLogo />
+          </a>
+        </nav>
+      </footer>
     </div>
   );
 }
 
-function LevelBox({ label, value, accent }) {
-  const copy = () => navigator.clipboard.writeText(value);
+function ThemeButton({ theme, toggleTheme, compact = false }) {
+  const Icon = theme === "dark" ? Sun : Moon;
   return (
-    <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
-      <div>
-        <div className="text-[11px] text-slate-500 uppercase">{label}</div>
-        <div className={`font-mono font-bold text-sm mt-0.5 ${accent}`}>{value}</div>
-      </div>
-      <button
-        onClick={copy}
-        title="Copy level"
-        className="p-1.5 text-slate-500 hover:text-white cursor-pointer"
-      >
-        <Copy className="w-3.5 h-3.5" />
-      </button>
-    </div>
+    <button className={`theme-toggle ${compact ? "theme-toggle-compact" : ""}`}
+      onClick={toggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+      title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>
+      <Icon className="icon" />{!compact && <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>}
+    </button>
   );
+}
+
+function EducationalDisclaimer() {
+  return (
+    <p className="disclaimer">
+      <strong>Educational Purposes Only:</strong> The technical analysis, price levels, and trade setups generated by FX Vision AI are powered by artificial intelligence for informational and educational purposes only. They do not constitute financial or investment advice. Foreign exchange trading carries a high level of risk; always conduct your own due diligence and manage risk responsibly.
+    </p>
+  );
+}
+
+function AnalysisPanel({ result }) {
+  if (!result) {
+    return <section className="analysis-panel panel">
+      <div className="analysis-empty"><CandlestickChart /><strong>Analysis appears here</strong>
+        <span>Choose an image and run a scan to see the chart breakdown.</span></div>
+    </section>;
+  }
+  return (
+    <section className="analysis-panel panel">
+      <div className="analysis-heading">
+        <div><p className="eyebrow">CHART ANALYSIS</p><h2>{result.symbol} <span>{result.timeframe}</span></h2>
+          <p className="muted">Structure: {result.trend} · {result.confidence}</p></div>
+        <span className={`signal-badge ${result.bias === "BULLISH" ? "bullish" : result.bias === "BEARISH" ? "bearish" : "neutral"}`}>{result.bias}</span>
+      </div>
+      <div className="level-grid">
+        <LevelBox label="Entry zone" value={result.entryZone} tone="entry" />
+        <LevelBox label="Stop loss" value={result.stopLoss} tone="stop" />
+        <LevelBox label="Take profit 1" value={result.takeProfit1} tone="target" />
+        <LevelBox label="Take profit 2" value={result.takeProfit2} tone="target" />
+      </div>
+      <div className="analysis-section"><h3>Patterns & liquidity</h3>
+        <div className="pattern-list">{result.patterns?.map((pattern, index) => <span key={`${pattern}-${index}`}>{pattern}</span>)}</div></div>
+      <div className="analysis-section"><h3>Analyst breakdown</h3><p className="reasoning">{result.reasoning}</p></div>
+    </section>
+  );
+}
+
+function LevelBox({ label, value, tone }) {
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(String(value ?? ""));
+    } catch (error) {
+      console.error("Could not copy price level:", error);
+    }
+  };
+  return <div className={`level-box level-box-${tone}`}><span>{label}</span><strong className="tabular">{value || "—"}</strong>
+    <button className="icon-button" onClick={copy} title={`Copy ${label}`} aria-label={`Copy ${label}`}><Copy className="icon" /></button></div>;
+}
+
+function formatTimestamp(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+function GoogleLogo() {
+  return (
+    <svg className="google-logo" viewBox="0 0 48 48" role="img" aria-label="Google">
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.14-3.09-.4-4.55H24v9.02h12.9c-.58 2.96-2.27 5.47-4.79 7.16l7.73 6c4.52-4.18 7.14-10.33 7.14-17.63z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.15 15.9-5.82l-7.73-6c-2.15 1.44-4.9 2.3-8.17 2.3-6.28 0-11.6-4.24-13.5-9.94l-7.99 6.16C6.45 42.07 14.6 48 24 48z" />
+      <path fill="#FBBC05" d="M10.5 28.54a14.5 14.5 0 0 1 0-9.08l-7.99-6.16a24 24 0 0 0 0 21.4l7.99-6.16z" />
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.6 0 6.45 5.93 2.51 14.46l7.99 6.16C12.4 14.92 17.72 9.5 24 9.5z" />
+    </svg>
+  );
+}
+
+function WhatsAppLogo() {
+  return <svg className="whatsapp-logo" viewBox="0 0 24 24" role="img" aria-label="WhatsApp">
+    <path fill="currentColor" d="M12.04 2a9.87 9.87 0 0 0-8.5 14.89L2 22l5.24-1.37A9.93 9.93 0 1 0 12.04 2Zm0 18.08a8.17 8.17 0 0 1-4.17-1.14l-.3-.18-3.1.81.83-3.02-.2-.31a8.18 8.18 0 1 1 6.94 3.84Zm4.49-6.13c-.25-.12-1.48-.73-1.71-.81-.23-.08-.4-.12-.57.12-.17.25-.65.81-.8.98-.14.16-.29.18-.54.06-.25-.13-1.05-.39-2-.1-.74-.67-1.23-1.5-1.37-1.75-.15-.25-.02-.38.11-.5.11-.11.25-.29.38-.43.13-.15.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.12-.56-1.36-.77-1.86-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.43.06-.66.31-.23.25-.87.85-.87 2.08s.89 2.42 1.01 2.59c.13.16 1.75 2.67 4.24 3.74.59.25 1.05.4 1.4.51.59.19 1.13.16 1.55.1.47-.07 1.48-.61 1.69-1.2.21-.59.21-1.1.15-1.2-.06-.1-.23-.16-.48-.28Z" />
+  </svg>;
 }

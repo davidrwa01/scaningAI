@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SMART-KORAFX</string>
+    <string name="title_activity_main">SMART-KORAFX</string>
+    <string name="package_name">com.smartkorafx.app</string>
+    <string name="custom_url_scheme">com.smartkorafx.app</string>
+</resources>
