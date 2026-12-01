@@ -9,16 +9,22 @@ import {
 } from "firebase/auth";
 import { auth, googleProvider } from "./firebase";
 import { useTheme } from "./ThemeProvider";
+import { getFriendlyAuthError, getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import Billing from "./Billing.jsx";
+import WaitingApprovalPage from "./WaitingApprovalPage.jsx";
+import KodaAssistant from "./KodaAssistant.jsx";
+import LandingPage from "./LandingPage.jsx";
+import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
 import {
   Activity,
   CandlestickChart,
   Copy,
+  CreditCard,
   Facebook,
   History,
   Instagram,
   LayoutDashboard,
   Loader2,
-  LockKeyhole,
   LogOut,
   Menu,
   Moon,
@@ -31,9 +37,8 @@ import {
   Youtube,
   Music2,
 } from "lucide-react";
-import UserDashboard from "./UserDashboard.jsx";
-
 const AdminDashboard = lazy(() => import("./AdminDashboard.jsx"));
+const UserDashboard = lazy(() => import("./UserDashboard.jsx"));
 const API_URL = (
   import.meta.env.VITE_API_URL ||
   (import.meta.env.DEV ? "http://localhost:5000" : "")
@@ -63,6 +68,9 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [selectedPlanId, setSelectedPlanId] = useState("");
+  const [selectedPlanName, setSelectedPlanName] = useState("");
   const fileInputRef = useRef(null);
 
   const syncProfile = async (user) => {
@@ -74,18 +82,18 @@ export default function App() {
       });
       const data = await response.json();
       if (!response.ok) {
+        const profileError = new Error(data.error || `Profile request failed (${response.status}).`);
+        logFrontendError("Profile sync failed", profileError);
         setProfile(null);
-        setAuthError(data.error || `Failed to load user profile (${response.status}).`);
+        setAuthError(getFriendlyErrorMessage(profileError, "We couldn't load your account. Please try again."));
         return;
       }
       setAuthError("");
       setProfile(data.user);
     } catch (error) {
-      console.error("Profile sync failed:", error);
+      logFrontendError("Profile sync failed", error);
       setProfile(null);
-      setAuthError(
-        `Cannot reach the backend at ${API_URL}. Verify it is running and VITE_API_URL is correct.`
-      );
+      setAuthError(getFriendlyErrorMessage(error, "We couldn't load your account. Please try again."));
     } finally {
       setAuthLoading(false);
     }
@@ -98,6 +106,9 @@ export default function App() {
       setDashboardView("overview");
       setSidebarOpen(false);
       if (user) {
+        setAuthModalOpen(false);
+        setSelectedPlanName("");
+        setPassword("");
         syncProfile(user);
       } else {
         setProfile(null);
@@ -106,6 +117,54 @@ export default function App() {
     });
     return () => unsubscribe();
   }, []);
+
+  useEffect(() => {
+    if (!fbUser || !profile || profile.role === "admin" || profile.manualAccess === true) return undefined;
+    const expiresAt = profile.subscriptionExpiresAt
+      ? Date.parse(profile.subscriptionExpiresAt)
+      : NaN;
+    if (!Number.isFinite(expiresAt)) return undefined;
+
+    const lockAndRefresh = () => {
+      setProfile((current) => current ? {
+        ...current,
+        isApproved: false,
+        subscriptionStatus: "expired",
+      } : current);
+      syncProfile(fbUser);
+    };
+
+    if (expiresAt <= Date.now()) {
+      if (profile.subscriptionStatus !== "expired") lockAndRefresh();
+      return undefined;
+    }
+
+    let timeout;
+    const scheduleExpiryCheck = () => {
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0) {
+        lockAndRefresh();
+        return;
+      }
+      timeout = window.setTimeout(
+        scheduleExpiryCheck,
+        Math.min(remaining + 25, 2147483647)
+      );
+    };
+    scheduleExpiryCheck();
+    return () => window.clearTimeout(timeout);
+  }, [fbUser, profile]);
+
+  const hasActiveSubscription = (userProfile) => {
+    if (userProfile?.role === "admin") return true;
+    const expiresAt = userProfile?.subscriptionExpiresAt
+      ? Date.parse(userProfile.subscriptionExpiresAt)
+      : NaN;
+    return userProfile?.role === "user" &&
+      userProfile.isApproved === true &&
+      (userProfile.manualAccess === true ||
+        (Number.isFinite(expiresAt) && expiresAt > Date.now()));
+  };
 
   const processFile = (file) => {
     if (!file) return;
@@ -117,13 +176,16 @@ export default function App() {
       setResult(null);
       setScanError("");
     };
-    reader.onerror = () => setScanError("Could not read the selected image. Please try another file.");
+    reader.onerror = () => {
+      logFrontendError("Chart image could not be read", reader.error);
+      setScanError("Unable to read this image. Please choose another supported image.");
+    };
     reader.readAsDataURL(file);
   };
 
   useEffect(() => {
     const handlePaste = (event) => {
-      if (activeTab !== "scanner" || (!profile?.isApproved && profile?.role !== "admin")) return;
+      if (activeTab !== "scanner" || !hasActiveSubscription(profile)) return;
       const items = event.clipboardData?.items;
       if (!items) return;
       for (const item of items) {
@@ -161,7 +223,8 @@ export default function App() {
         lastScanAt: new Date().toISOString(),
       } : current);
     } catch (error) {
-      setScanError(error.message);
+      logFrontendError("Chart analysis failed", error);
+      setScanError(getFriendlyErrorMessage(error, "Analysis could not be completed. Please try again."));
     } finally {
       setScanning(false);
     }
@@ -180,15 +243,17 @@ export default function App() {
       if (!response.ok) throw new Error(data.error || "Could not load scan history.");
       setHistory(data.scans);
     } catch (error) {
-      console.error("Failed to fetch history:", error);
-      setHistoryError(error.message);
+      logFrontendError("Failed to fetch scan history", error);
+      setHistoryError(getFriendlyErrorMessage(error, "Scan history couldn't be loaded. Please try again."));
     } finally {
       setHistoryLoading(false);
     }
   };
 
   useEffect(() => {
-    if ((activeTab === "dashboard" || activeTab === "history") && profile) fetchHistory();
+    if ((activeTab === "dashboard" || activeTab === "history") && hasActiveSubscription(profile)) {
+      fetchHistory();
+    }
   }, [activeTab, profile, fbUser]);
 
   const handleEmailAuth = async (event) => {
@@ -201,7 +266,8 @@ export default function App() {
         await signInWithEmailAndPassword(auth, email.trim(), password);
       }
     } catch (error) {
-      setAuthError(`${error.code ? `[${error.code}] ` : ""}${error.message.replace("Firebase:", "").trim()}`);
+      logFrontendError(isRegister ? "Account registration failed" : "Email sign-in failed", error);
+      setAuthError(getFriendlyAuthError(error, isRegister ? "register" : "signIn"));
     }
   };
 
@@ -210,7 +276,8 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
-      setAuthError(`${error.code ? `[${error.code}] ` : ""}${error.message.replace("Firebase:", "").trim()}`);
+      logFrontendError("Google sign-in failed", error);
+      setAuthError(getFriendlyAuthError(error, "google"));
     }
   };
 
@@ -223,13 +290,30 @@ export default function App() {
       await sendPasswordResetEmail(auth, email.trim());
       setResetEmailSent(true);
     } catch (error) {
-      console.error("Password reset request failed:", error);
-      setAuthError(
-        `${error.code ? `[${error.code}] ` : ""}${error.message.replace("Firebase:", "").trim()}`
-      );
+      logFrontendError("Password reset request failed", error);
+      setAuthError(getFriendlyAuthError(error, "passwordReset"));
     } finally {
       setResetLoading(false);
     }
+  };
+
+  const openAuth = (mode = "signin", planId = "", planName = "") => {
+    setIsRegister(mode === "register");
+    setSelectedPlanId(planId);
+    setSelectedPlanName(planName || SUBSCRIPTION_PLANS.find((plan) => plan.id === planId)?.name || "");
+    setForgotPassword(false);
+    setResetEmailSent(false);
+    setAuthError("");
+    setAuthModalOpen(true);
+  };
+
+  const closeAuth = () => {
+    setAuthModalOpen(false);
+    setForgotPassword(false);
+    setResetEmailSent(false);
+    setPassword("");
+    setSelectedPlanName("");
+    setAuthError("");
   };
 
   const navigateTo = (tab) => {
@@ -250,118 +334,83 @@ export default function App() {
     </div>;
   }
 
-  if (!fbUser || !profile) {
+  if (!fbUser) {
+    return (
+      <>
+        <LandingPage theme={theme} toggleTheme={toggleTheme} onAuthOpen={openAuth} apiUrl={API_URL} />
+        <AuthDialog
+          open={authModalOpen}
+          isRegister={isRegister}
+          forgotPassword={forgotPassword}
+          resetEmailSent={resetEmailSent}
+          resetLoading={resetLoading}
+          email={email}
+          password={password}
+          error={authError}
+          selectedPlanName={selectedPlanName}
+          theme={theme}
+          toggleTheme={toggleTheme}
+          onClose={closeAuth}
+          onEmailChange={setEmail}
+          onPasswordChange={setPassword}
+          onSubmit={handleEmailAuth}
+          onGoogleAuth={handleGoogleAuth}
+          onPasswordReset={handlePasswordReset}
+          onForgotPassword={() => {
+            setForgotPassword(true);
+            setResetEmailSent(false);
+            setAuthError("");
+          }}
+          onBackToSignIn={() => {
+            setForgotPassword(false);
+            setResetEmailSent(false);
+            setAuthError("");
+          }}
+          onToggleMode={() => {
+            setIsRegister((current) => !current);
+            setForgotPassword(false);
+            setResetEmailSent(false);
+            setAuthError("");
+          }}
+        />
+      </>
+    );
+  }
+
+  if (!profile) {
     return (
       <div className="auth-screen">
-        <section className="auth-panel">
+        <section className="auth-panel profile-sync-panel">
           <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
-          <h1>{forgotPassword ? "Reset your password" : isRegister ? "Create your account" : "Welcome back"}</h1>
-          <p className="muted auth-subtitle">
-            {forgotPassword ? "Enter your account email and we’ll send a reset link." : "Private forex chart intelligence"}
-          </p>
+          <h1>Connect to your account</h1>
+          <p className="muted auth-subtitle">Your sign-in succeeded, but the workspace profile is not available yet.</p>
           {authError && <div className="inline-error">{authError}</div>}
-          {resetEmailSent && (
-            <div className="inline-success" role="status">
-              If an account exists for <strong>{email.trim()}</strong>, password reset instructions have been sent.
-            </div>
-          )}
-          {fbUser && (
-            <div className="auth-retry">
-              <button className="button button-primary button-full" onClick={() => syncProfile(fbUser)}>
-                Retry backend connection
-              </button>
-              <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
-                Sign out
-              </button>
-            </div>
-          )}
-          {forgotPassword ? (
-            <>
-              <form onSubmit={handlePasswordReset} className="auth-form">
-                <label>Email
-                  <input type="email" required autoComplete="email" value={email}
-                    onChange={(event) => setEmail(event.target.value)} placeholder="trader@example.com" />
-                </label>
-                <button type="submit" className="button button-primary button-full" disabled={resetLoading}>
-                  {resetLoading ? <><Loader2 className="icon spin" /> Sending reset link…</> : "Send reset link"}
-                </button>
-              </form>
-              <p className="auth-switch">
-                Remembered your password?{" "}
-                <button onClick={() => { setForgotPassword(false); setResetEmailSent(false); setAuthError(""); }}>
-                  Back to sign in
-                </button>
-              </p>
-            </>
-          ) : (
-            <>
-              <form onSubmit={handleEmailAuth} className="auth-form">
-                <label>Email
-                  <input type="email" required autoComplete="email" value={email}
-                    onChange={(event) => setEmail(event.target.value)} placeholder="trader@example.com" />
-                </label>
-                <label>Password
-                  <input type="password" required autoComplete={isRegister ? "new-password" : "current-password"}
-                    value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" />
-                </label>
-                {!isRegister && (
-                  <button type="button" className="forgot-password-link" onClick={() => {
-                    setForgotPassword(true);
-                    setResetEmailSent(false);
-                    setAuthError("");
-                  }}>
-                    Forgot password?
-                  </button>
-                )}
-                <button type="submit" className="button button-primary button-full">
-                  {isRegister ? "Create account" : "Sign in"}
-                </button>
-              </form>
-              <div className="auth-divider"><span />or<span /></div>
-              <button onClick={handleGoogleAuth} className="button button-secondary button-full google-auth-button">
-                <GoogleLogo /> Continue with Google
-              </button>
-              <p className="auth-switch">
-                {isRegister ? "Already have an account?" : "Need an account?"}{" "}
-                <button onClick={() => {
-                  setIsRegister(!isRegister);
-                  setForgotPassword(false);
-                  setResetEmailSent(false);
-                  setAuthError("");
-                }}>
-                  {isRegister ? "Sign in" : "Register"}
-                </button>
-              </p>
-            </>
-          )}
+          <div className="auth-retry">
+            <button className="button button-primary button-full" onClick={() => syncProfile(fbUser)}>
+              Retry connection
+            </button>
+            <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
+              Sign out
+            </button>
+          </div>
           <ThemeButton theme={theme} toggleTheme={toggleTheme} />
         </section>
       </div>
     );
   }
 
-  if (!profile.isApproved && profile.role !== "admin") {
+  if (!hasActiveSubscription(profile)) {
     return (
-      <div className="approval-screen">
-        <section className="approval-panel">
-          <img className="approval-logo" src="/logo.png" alt="SMART-KORAFX" />
-          <div className="approval-mark"><LockKeyhole /></div>
-          <p className="eyebrow">ACCOUNT STATUS</p>
-          <h1>Waiting for approval</h1>
-          <p className="muted">
-            Your account <strong>{profile.email}</strong> is registered. An administrator needs to approve your access before you can scan charts.
-          </p>
-          <a className="button button-whatsapp" href="https://wa.me/250799387258" target="_blank" rel="noreferrer">
-            <WhatsAppLogo /> Contact admin on WhatsApp
-          </a>
-          <div className="approval-actions">
-            <button className="button button-primary" onClick={() => syncProfile(fbUser)}>Refresh status</button>
-            <button className="button button-secondary" onClick={() => signOut(auth)}>Sign out</button>
-          </div>
-          <EducationalDisclaimer />
-          <ThemeButton theme={theme} toggleTheme={toggleTheme} />
-        </section>
-      </div>
+      <WaitingApprovalPage
+        fbUser={fbUser}
+        profile={profile}
+        apiUrl={API_URL}
+        theme={theme}
+        toggleTheme={toggleTheme}
+        initialPlanId={selectedPlanId}
+        onProfileRefresh={() => syncProfile(fbUser)}
+        onSignOut={() => signOut(auth)}
+      />
     );
   }
 
@@ -373,6 +422,16 @@ export default function App() {
           <span className="brand-name">SMART-KORAFX</span>
           {profile.role === "admin" && <span className="role-badge admin">ADMIN</span>}
         </a>
+        <div className="topbar-account">
+          <span className="topbar-avatar" aria-hidden="true">
+            {(profile.displayName || profile.email || "T").trim().charAt(0).toUpperCase()}
+          </span>
+          <span className="topbar-account-copy">
+            <strong>{profile.displayName || "Trader"}</strong>
+            <small>{profile.email || "Account"}</small>
+          </span>
+          <ThemeButton theme={theme} toggleTheme={toggleTheme} compact />
+        </div>
         <button
           className="icon-button sidebar-menu-toggle"
           onClick={() => setSidebarOpen((open) => !open)}
@@ -400,6 +459,8 @@ export default function App() {
             onClick={() => navigateTo("scanner")}><ScanLine className="icon" /> Chart scanner</button>
           <button className={`sidebar-link ${activeTab === "history" ? "active" : ""}`}
             onClick={() => navigateTo("history")}><History className="icon" /> Scan history</button>
+          <button className={`sidebar-link ${activeTab === "billing" ? "active" : ""}`}
+            onClick={() => navigateTo("billing")}><CreditCard className="icon" /> Plans & billing</button>
           {profile.role === "admin" && (
             <button className={`sidebar-link ${activeTab === "admin" ? "active" : ""}`}
               onClick={() => navigateTo("admin")}><Users className="icon" /> Admin tools</button>
@@ -420,16 +481,18 @@ export default function App() {
 
         <main className="main-content">
         {activeTab === "dashboard" && (
-          <UserDashboard
-            profile={profile}
-            view={dashboardView}
-            scans={history}
-            loading={historyLoading}
-            error={historyError}
-            onRefresh={fetchHistory}
-            onOpenScanner={() => navigateTo("scanner")}
-            onOpenHistory={() => navigateTo("history")}
-          />
+          <Suspense fallback={<div className="loading-state"><Loader2 className="icon spin" /> Loading dashboard…</div>}>
+            <UserDashboard
+              profile={profile}
+              view={dashboardView}
+              scans={history}
+              loading={historyLoading}
+              error={historyError}
+              onRefresh={fetchHistory}
+              onOpenScanner={() => navigateTo("scanner")}
+              onOpenHistory={() => navigateTo("history")}
+            />
+          </Suspense>
         )}
         {activeTab === "scanner" && (
           <section className="scanner-page">
@@ -483,6 +546,9 @@ export default function App() {
                     <span className="trade-level trade-level-stop">Stop loss <strong className="tabular">{item.stopLoss}</strong></span>
                     <span className="trade-level trade-level-target">Take profit 1 <strong className="tabular">{item.takeProfit1}</strong></span>
                     {item.takeProfit2 && <span className="trade-level trade-level-target">Take profit 2 <strong className="tabular">{item.takeProfit2}</strong></span>}
+                    {item.takeProfit3 !== undefined && item.takeProfit3 !== null && item.takeProfit3 !== "" && (
+                      <span className="trade-level trade-level-target">Take profit 3 <strong className="tabular">{item.takeProfit3}</strong></span>
+                    )}
                   </div>
                   {item.reasoning && (
                     <details className="history-description">
@@ -500,6 +566,14 @@ export default function App() {
           </section>
         )}
 
+        {activeTab === "billing" && (
+          <Billing
+            fbUser={fbUser}
+            apiUrl={API_URL}
+            onProfileRefresh={() => syncProfile(fbUser)}
+          />
+        )}
+
         {activeTab === "admin" && profile.role === "admin" && (
           <Suspense fallback={<div className="loading-state"><Loader2 className="icon spin" /> Loading admin dashboard…</div>}>
             <AdminDashboard fbUser={fbUser} profile={profile} apiUrl={API_URL} />
@@ -510,8 +584,8 @@ export default function App() {
       <footer className="app-footer">
         <span className="footer-brand">SMART-KORAFX <span>·</span> AI-assisted chart intelligence</span>
         <nav className="social-links" aria-label="Social media">
-          <span className="social-icon" title="Instagram" aria-label="Instagram"><Instagram /></span>
-          <span className="social-icon" title="Facebook" aria-label="Facebook"><Facebook /></span>
+          <a className="social-icon" href="https://www.instagram.com/smartkora_fx/" target="_blank" rel="noreferrer" title="Instagram" aria-label="SMART-KORAFX on Instagram"><Instagram /></a>
+          <a className="social-icon" href="https://www.facebook.com/profile.php?id=61596746326165" target="_blank" rel="noreferrer" title="Facebook" aria-label="SMART-KORAFX on Facebook"><Facebook /></a>
           <a className="social-icon" href="https://www.tiktok.com/@smart_korafx" target="_blank" rel="noreferrer" title="TikTok" aria-label="SMART-KORAFX on TikTok"><Music2 /></a>
           <a className="social-icon" href="https://www.youtube.com/@smart-korafx" target="_blank" rel="noreferrer" title="YouTube" aria-label="SMART-KORAFX on YouTube"><Youtube /></a>
           <a className="social-icon whatsapp-social" href="https://wa.me/250799387258" target="_blank" rel="noreferrer" title="WhatsApp" aria-label="Contact SMART-KORAFX on WhatsApp">
@@ -519,6 +593,7 @@ export default function App() {
           </a>
         </nav>
       </footer>
+      <KodaAssistant fbUser={fbUser} apiUrl={API_URL} />
     </div>
   );
 }
@@ -534,12 +609,170 @@ function ThemeButton({ theme, toggleTheme, compact = false }) {
   );
 }
 
+function AuthDialog({
+  open,
+  isRegister,
+  forgotPassword,
+  resetEmailSent,
+  resetLoading,
+  email,
+  password,
+  error,
+  selectedPlanName,
+  theme,
+  toggleTheme,
+  onClose,
+  onEmailChange,
+  onPasswordChange,
+  onSubmit,
+  onGoogleAuth,
+  onPasswordReset,
+  onForgotPassword,
+  onBackToSignIn,
+  onToggleMode,
+}) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const title = forgotPassword
+    ? "Reset your password"
+    : isRegister
+      ? "Create your account"
+      : "Welcome back";
+
+  return (
+    <div
+      className="auth-dialog-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        className="auth-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-dialog-title"
+      >
+        <button type="button" className="auth-dialog-close" onClick={onClose} aria-label="Close sign-in dialog">
+          <X className="icon" />
+        </button>
+        <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
+        <h1 id="auth-dialog-title">{title}</h1>
+        <p className="muted auth-subtitle">
+          {forgotPassword
+            ? "Enter your account email and we’ll send a reset link."
+            : isRegister
+              ? "Create an account to continue to secure plan checkout."
+              : "Sign in to continue to your SMART-KORAFX workspace."}
+        </p>
+        {isRegister && selectedPlanName && !forgotPassword && (
+          <div className="auth-selected-plan">
+            <span>Selected plan</span><strong>{selectedPlanName}</strong>
+          </div>
+        )}
+        {error && <div className="inline-error" role="alert">{error}</div>}
+        {resetEmailSent && (
+          <div className="inline-success" role="status">
+            If an account exists for <strong>{email.trim()}</strong>, password reset instructions have been sent.
+          </div>
+        )}
+        {forgotPassword ? (
+          <>
+            <form onSubmit={onPasswordReset} className="auth-form">
+              <label>Email
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  autoFocus
+                  value={email}
+                  onChange={(event) => onEmailChange(event.target.value)}
+                  placeholder="trader@example.com"
+                />
+              </label>
+              <button type="submit" className="button button-primary button-full" disabled={resetLoading}>
+                {resetLoading ? <><Loader2 className="icon spin" /> Sending reset link…</> : "Send reset link"}
+              </button>
+            </form>
+            <p className="auth-switch">
+              Remembered your password? <button type="button" onClick={onBackToSignIn}>Back to sign in</button>
+            </p>
+          </>
+        ) : (
+          <>
+            <form onSubmit={onSubmit} className="auth-form">
+              <label>Email
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  autoFocus
+                  value={email}
+                  onChange={(event) => onEmailChange(event.target.value)}
+                  placeholder="trader@example.com"
+                />
+              </label>
+              <label>Password
+                <input
+                  type="password"
+                  required
+                  autoComplete={isRegister ? "new-password" : "current-password"}
+                  value={password}
+                  onChange={(event) => onPasswordChange(event.target.value)}
+                  placeholder="Enter your password"
+                />
+              </label>
+              {!isRegister && (
+                <button type="button" className="forgot-password-link" onClick={onForgotPassword}>
+                  Forgot password?
+                </button>
+              )}
+              <button type="submit" className="button button-primary button-full">
+                {isRegister ? "Create account" : "Sign in"}
+              </button>
+            </form>
+            <div className="auth-divider"><span />or<span /></div>
+            <button type="button" onClick={onGoogleAuth} className="button button-secondary button-full google-auth-button">
+              <GoogleLogo /> Continue with Google
+            </button>
+            <p className="auth-switch">
+              {isRegister ? "Already have an account?" : "Need an account?"}{" "}
+              <button type="button" onClick={onToggleMode}>{isRegister ? "Sign in" : "Register"}</button>
+            </p>
+          </>
+        )}
+        <ThemeButton theme={theme} toggleTheme={toggleTheme} />
+      </section>
+    </div>
+  );
+}
+
 function EducationalDisclaimer() {
   return (
     <p className="disclaimer">
       <strong>Educational Purposes Only:</strong> The technical analysis, price levels, and trade setups generated by FX Vision AI are powered by artificial intelligence for informational and educational purposes only. They do not constitute financial or investment advice. Foreign exchange trading carries a high level of risk; always conduct your own due diligence and manage risk responsibly.
     </p>
   );
+}
+
+function formatTimestamp(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
 function AnalysisPanel({ result }) {
@@ -553,7 +786,9 @@ function AnalysisPanel({ result }) {
     <section className="analysis-panel panel">
       <div className="analysis-heading">
         <div><p className="eyebrow">CHART ANALYSIS</p><h2>{result.symbol} <span>{result.timeframe}</span></h2>
-          <p className="muted">Structure: {result.trend} · {result.confidence}</p></div>
+          <p className="muted">Structure: {result.trend}</p>
+          <span className="analysis-confidence"><span>Confidence</span><strong>{result.confidence ?? "—"}</strong></span>
+        </div>
         <span className={`signal-badge ${result.bias === "BULLISH" ? "bullish" : result.bias === "BEARISH" ? "bearish" : "neutral"}`}>{result.bias}</span>
       </div>
       <div className="level-grid">
@@ -561,6 +796,9 @@ function AnalysisPanel({ result }) {
         <LevelBox label="Stop loss" value={result.stopLoss} tone="stop" />
         <LevelBox label="Take profit 1" value={result.takeProfit1} tone="target" />
         <LevelBox label="Take profit 2" value={result.takeProfit2} tone="target" />
+        {result.takeProfit3 !== undefined && result.takeProfit3 !== null && result.takeProfit3 !== "" && (
+          <LevelBox label="Take profit 3" value={result.takeProfit3} tone="target" />
+        )}
       </div>
       <div className="analysis-section"><h3>Patterns & liquidity</h3>
         <div className="pattern-list">{result.patterns?.map((pattern, index) => <span key={`${pattern}-${index}`}>{pattern}</span>)}</div></div>
@@ -574,16 +812,11 @@ function LevelBox({ label, value, tone }) {
     try {
       await navigator.clipboard.writeText(String(value ?? ""));
     } catch (error) {
-      console.error("Could not copy price level:", error);
+      logFrontendError("Could not copy price level", error);
     }
   };
   return <div className={`level-box level-box-${tone}`}><span>{label}</span><strong className="tabular">{value || "—"}</strong>
     <button className="icon-button" onClick={copy} title={`Copy ${label}`} aria-label={`Copy ${label}`}><Copy className="icon" /></button></div>;
-}
-
-function formatTimestamp(value) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
 function GoogleLogo() {

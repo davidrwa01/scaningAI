@@ -14,14 +14,29 @@ export default defineConfig(({ mode }) => {
       throw new Error("VITE_API_URL is required for production builds.");
     }
 
-    let apiHost;
+    let apiUrlConfig;
     try {
-      apiHost = new URL(apiUrl).hostname;
+      apiUrlConfig = new URL(apiUrl);
     } catch {
       throw new Error("VITE_API_URL must be an absolute URL.");
     }
-    if (["localhost", "127.0.0.1", "::1"].includes(apiHost)) {
+    if (apiUrlConfig.protocol !== "https:") {
+      throw new Error("VITE_API_URL must use HTTPS for production.");
+    }
+    if (["localhost", "127.0.0.1", "::1"].includes(apiUrlConfig.hostname)) {
       throw new Error("VITE_API_URL must point to the deployed backend in production.");
+    }
+
+    const requiredFirebaseEnv = [
+      "VITE_FIREBASE_API_KEY",
+      "VITE_FIREBASE_AUTH_DOMAIN",
+      "VITE_FIREBASE_PROJECT_ID",
+      "VITE_FIREBASE_MESSAGING_SENDER_ID",
+      "VITE_FIREBASE_APP_ID",
+    ];
+    const missingFirebaseEnv = requiredFirebaseEnv.filter((key) => !env[key]?.trim());
+    if (missingFirebaseEnv.length) {
+      throw new Error(`Missing Firebase web configuration: ${missingFirebaseEnv.join(", ")}.`);
     }
   }
 

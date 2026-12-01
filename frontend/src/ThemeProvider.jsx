@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { StatusBar, Style } from "@capacitor/status-bar";
+import { logFrontendError } from "./errorHandling.js";
 
 const ThemeContext = createContext(null);
 const STORAGE_KEY = "smart-korafx-theme";
@@ -19,7 +20,7 @@ export function ThemeProvider({ children }) {
     try {
       localStorage.setItem(STORAGE_KEY, theme);
     } catch (error) {
-      console.error("Could not save theme preference:", error);
+      logFrontendError("Could not save theme preference", error);
     }
 
     if (Capacitor.isNativePlatform()) {
@@ -30,7 +31,7 @@ export function ThemeProvider({ children }) {
         updates.push(StatusBar.setBackgroundColor({ color: theme === "dark" ? "#000000" : "#F8FAFC" }));
       }
       Promise.all(updates).catch((error) =>
-        console.error("Could not update native status bar:", error)
+        logFrontendError("Could not update native status bar", error)
       );
     }
   }, [theme]);

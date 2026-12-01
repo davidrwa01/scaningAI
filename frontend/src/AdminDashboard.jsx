@@ -1,16 +1,25 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   CheckCircle2,
   Clock3,
+  DollarSign,
   Loader2,
   RefreshCw,
   Search,
+  ShoppingCart,
   Shield,
+  Trash2,
   Users,
   X,
   XCircle,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
+import AdminPayments from "./AdminPayments.jsx";
+import AdminPerformanceMetrics from "./AdminPerformanceMetrics.jsx";
+import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
+import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 
 const filters = ["All", "Approved", "Pending", "Admins"];
 
@@ -25,6 +34,24 @@ function formatDate(value) {
   return date
     ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date)
     : "Never";
+}
+
+function formatUsd(value) {
+  return Number(value).toLocaleString(undefined, {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 2,
+  });
+}
+
+function formatPaymentAmount(value, currency = "USD") {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "Not provided";
+  return amount.toLocaleString(undefined, {
+    style: "currency",
+    currency,
+    maximumFractionDigits: currency === "RWF" ? 0 : 2,
+  });
 }
 
 function initials(user) {
@@ -54,6 +81,9 @@ async function authenticatedFetch(fbUser, url, options = {}) {
 
 export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [users, setUsers] = useState([]);
+  const [overview, setOverview] = useState(null);
+  const [overviewLoading, setOverviewLoading] = useState(true);
+  const [overviewError, setOverviewError] = useState("");
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [userError, setUserError] = useState("");
   const [health, setHealth] = useState({ status: "checking", latency: null, service: "" });
@@ -63,6 +93,17 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [busyUsers, setBusyUsers] = useState(() => new Set());
   const [actionError, setActionError] = useState("");
   const [roleConfirmation, setRoleConfirmation] = useState(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState(null);
+  const [deletePhrase, setDeletePhrase] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
+  const [activeToolsTab, setActiveToolsTab] = useState("users");
+  const [pendingReview, setPendingReview] = useState(null);
+  const [pendingReviewLoading, setPendingReviewLoading] = useState(false);
+  const [pendingReviewBusy, setPendingReviewBusy] = useState(false);
+  const [pendingReviewError, setPendingReviewError] = useState("");
+  const [pendingReviewReason, setPendingReviewReason] = useState("");
+  const [proofZoom, setProofZoom] = useState(1);
+  const pendingReviewRequestId = useRef(0);
 
   const loadUsers = async () => {
     setLoadingUsers(true);
@@ -71,11 +112,106 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users`);
       setUsers(Array.isArray(data.users) ? data.users : []);
     } catch (error) {
-      console.error("Failed to fetch admin users:", error);
-      setUserError(error.message);
+      logFrontendError("Failed to fetch admin users", error);
+      setUserError(getFriendlyErrorMessage(error, "User accounts could not be loaded. Please try again."));
     } finally {
       setLoadingUsers(false);
     }
+  };
+
+  const loadOverview = async () => {
+    setOverviewLoading(true);
+    setOverviewError("");
+    try {
+      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/overview`);
+      setOverview(data);
+    } catch (error) {
+      logFrontendError("Failed to fetch admin overview", error);
+      setOverviewError(getFriendlyErrorMessage(error, "The platform overview could not be loaded. Please try again."));
+    } finally {
+      setOverviewLoading(false);
+    }
+  };
+
+  const refreshAdminData = async () => {
+    await Promise.all([loadUsers(), loadOverview()]);
+  };
+
+  const openPendingReview = async (user) => {
+    const requestId = ++pendingReviewRequestId.current;
+    setPendingReview({ user, payment: null });
+    setPendingReviewLoading(true);
+    setPendingReviewError("");
+    setPendingReviewReason("");
+    setProofZoom(1);
+    setActionError("");
+    setActionNotice("");
+    try {
+      const data = await authenticatedFetch(
+        fbUser,
+        `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}/pending-payment`
+      );
+      if (requestId === pendingReviewRequestId.current) {
+        setPendingReview({ user: { ...user, ...data.user }, payment: data.payment });
+      }
+    } catch (error) {
+      logFrontendError("Could not load pending user payment", error);
+      if (requestId === pendingReviewRequestId.current) {
+        setPendingReviewError(getFriendlyErrorMessage(
+          error,
+          "The pending payment details could not be loaded. Please try again."
+        ));
+      }
+    } finally {
+      if (requestId === pendingReviewRequestId.current) setPendingReviewLoading(false);
+    }
+  };
+
+  const reviewPendingPayment = async (action) => {
+    const payment = pendingReview?.payment;
+    if (!payment || pendingReviewBusy) return;
+    if (action === "reject" && !pendingReviewReason.trim()) {
+      setPendingReviewError("Add a brief reason before rejecting this payment.");
+      return;
+    }
+    setPendingReviewBusy(true);
+    setPendingReviewError("");
+    try {
+      const result = await authenticatedFetch(
+        fbUser,
+        `${apiUrl}/api/admin/payments/${encodeURIComponent(payment.id)}/review`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            action,
+            rejectionReason: action === "reject" ? pendingReviewReason.trim() : "",
+          }),
+        }
+      );
+      setPendingReview(null);
+      setPendingReviewReason("");
+      setActionNotice(action === "approve"
+        ? `Payment approved through ${formatDate(result.subscriptionExpiresAt)}.`
+        : "Payment rejected. The user can submit a corrected proof.");
+      await refreshAdminData();
+    } catch (error) {
+      logFrontendError("Could not review pending user payment", error);
+      setPendingReviewError(getFriendlyErrorMessage(
+        error,
+        "The payment could not be reviewed. Please try again."
+      ));
+    } finally {
+      setPendingReviewBusy(false);
+    }
+  };
+
+  const closePendingReview = () => {
+    if (pendingReviewBusy) return;
+    pendingReviewRequestId.current += 1;
+    setPendingReview(null);
+    setPendingReviewLoading(false);
+    setPendingReviewReason("");
+    setPendingReviewError("");
   };
 
   const refreshHealth = async () => {
@@ -88,7 +224,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       if (!response.ok || !data.ok) throw new Error(`Health check failed (${response.status}).`);
       setHealth({ status: "online", latency, service: data.service || "Backend API" });
     } catch (error) {
-      console.error("Backend health check failed:", error);
+      logFrontendError("Backend health check failed", error);
       setHealth({ status: "offline", latency: Math.round(performance.now() - startedAt), service: "" });
     } finally {
       setHealthLoading(false);
@@ -97,13 +233,18 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
 
   useEffect(() => {
     loadUsers();
+    loadOverview();
     refreshHealth();
   }, [fbUser, apiUrl]);
 
   const metrics = useMemo(() => {
     const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
-    const approved = users.filter((user) => user.isApproved === true).length;
-    const pending = users.filter((user) => user.isApproved === false).length;
+    const approved = users.filter((user) =>
+      user.role === "user" && user.subscriptionStatus === "active"
+    ).length;
+    const pending = users.filter((user) =>
+      user.role === "user" && user.subscriptionStatus === "pending_approval"
+    ).length;
     const scansToday = users.filter((user) => {
       const timestamp = asDate(user.lastScanAt)?.getTime();
       return timestamp && timestamp >= dayAgo && timestamp <= Date.now();
@@ -125,8 +266,8 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
         user.email?.toLowerCase().includes(query);
       const matchesFilter =
         filter === "All" ||
-        (filter === "Approved" && user.isApproved === true) ||
-        (filter === "Pending" && user.isApproved === false) ||
+        (filter === "Approved" && user.role === "user" && user.subscriptionStatus === "active") ||
+        (filter === "Pending" && user.role === "user" && user.subscriptionStatus === "pending_approval") ||
         (filter === "Admins" && user.role === "admin");
       return matchesSearch && matchesFilter;
     });
@@ -144,22 +285,51 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const toggleAccess = async (user) => {
     const nextApproval = !user.isApproved;
     setActionError("");
+    setActionNotice("");
     markBusy(user.uid, true);
     setUsers((current) =>
-      current.map((item) => (item.uid === user.uid ? { ...item, isApproved: nextApproval } : item))
+      current.map((item) => item.uid === user.uid
+        ? {
+          ...item,
+          isApproved: nextApproval,
+          subscriptionStatus: nextApproval
+            ? "active"
+            : item.pendingPaymentRequestId ? "pending_approval" : "unsubscribed",
+        }
+        : item)
     );
     try {
       await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users/${user.uid}/access`, {
         method: "PATCH",
         body: JSON.stringify({ isApproved: nextApproval }),
       });
+      await loadOverview();
     } catch (error) {
-      setUsers((current) =>
-        current.map((item) =>
-          item.uid === user.uid ? { ...item, isApproved: user.isApproved } : item
-        )
-      );
-      setActionError(error.message);
+      setUsers((current) => current.map((item) => item.uid === user.uid ? user : item));
+      logFrontendError("Could not update account access", error);
+      setActionError(getFriendlyErrorMessage(error, "Account access could not be updated. Please try again."));
+    } finally {
+      markBusy(user.uid, false);
+    }
+  };
+
+  const toggleManualAccess = async (user) => {
+    const action = user.manualAccess === true ? "revoke" : "grant";
+    setActionError("");
+    setActionNotice("");
+    markBusy(user.uid, true);
+    try {
+      await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}/manual-access`, {
+        method: "PATCH",
+        body: JSON.stringify({ action }),
+      });
+      setActionNotice(action === "grant"
+        ? `Free tester access granted to ${user.displayName || user.email || "the user"} until revoked.`
+        : `Free tester access revoked for ${user.displayName || user.email || "the user"}.`);
+      await refreshAdminData();
+    } catch (error) {
+      logFrontendError("Could not update free tester access", error);
+      setActionError(getFriendlyErrorMessage(error, "Free tester access could not be updated. Please try again."));
     } finally {
       markBusy(user.uid, false);
     }
@@ -170,11 +340,23 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     const { user, role } = roleConfirmation;
     setRoleConfirmation(null);
     setActionError("");
+    setActionNotice("");
     markBusy(user.uid, true);
     setUsers((current) =>
       current.map((item) =>
         item.uid === user.uid
-          ? { ...item, role, ...(role === "admin" ? { isApproved: true } : {}) }
+          ? {
+            ...item,
+            role,
+            ...(role === "admin"
+              ? { isApproved: true, subscriptionStatus: "active" }
+              : {
+                subscriptionStatus: asDate(item.subscriptionExpiresAt)?.getTime() > Date.now() &&
+                  item.isApproved === true
+                  ? "active"
+                  : item.pendingPaymentRequestId ? "pending_approval" : "unsubscribed",
+              }),
+          }
           : item
       )
     );
@@ -183,15 +365,57 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
         method: "PATCH",
         body: JSON.stringify({ role }),
       });
+      await refreshAdminData();
     } catch (error) {
       setUsers((current) => current.map((item) => (item.uid === user.uid ? user : item)));
-      setActionError(error.message);
+      logFrontendError("Could not change user role", error);
+      setActionError(getFriendlyErrorMessage(error, "The user role could not be changed. Please try again."));
+    } finally {
+      markBusy(user.uid, false);
+    }
+  };
+
+  const requestUserDeletion = (user) => {
+    setDeleteConfirmation(user);
+    setDeletePhrase("");
+    setActionError("");
+    setActionNotice("");
+  };
+
+  const deleteUser = async () => {
+    if (!deleteConfirmation) return;
+    const user = deleteConfirmation;
+    const expectedPhrase = user.email || user.uid;
+    if (deletePhrase.trim().toLowerCase() !== expectedPhrase.toLowerCase()) return;
+
+    markBusy(user.uid, true);
+    setActionError("");
+    setActionNotice("");
+    try {
+      await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}`, {
+        method: "DELETE",
+      });
+      setUsers((current) => current.filter((item) => item.uid !== user.uid));
+      setDeleteConfirmation(null);
+      setDeletePhrase("");
+      setActionNotice(`Deleted ${user.displayName || user.email || user.uid} and associated user data.`);
+      await refreshAdminData();
+    } catch (error) {
+      logFrontendError("Could not delete user", error);
+      setActionError(getFriendlyErrorMessage(error, "The user could not be deleted. Please try again."));
+      await loadUsers();
     } finally {
       markBusy(user.uid, false);
     }
   };
 
   const isSelf = (user) => user.uid === profile.uid;
+  const pendingPayment = pendingReview?.payment;
+  const pendingUser = pendingReview?.user;
+  const paymentCurrency = pendingPayment?.currency || "USD";
+  const submittedAmount = paymentCurrency === "RWF"
+    ? pendingPayment?.amountRwf ?? pendingPayment?.amountEntered
+    : pendingPayment?.amountEntered ?? pendingPayment?.amountUsd;
 
   return (
     <section className="admin-dashboard">
@@ -201,7 +425,9 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
           <h1>System monitoring</h1>
           <p className="muted">Service health, platform activity, and account access.</p>
         </div>
-        <button className="button button-secondary" onClick={refreshHealth} disabled={healthLoading}>
+        <button className="button button-secondary"
+          onClick={() => Promise.all([refreshHealth(), loadOverview()])}
+          disabled={healthLoading || overviewLoading}>
           {healthLoading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
           Refresh status
         </button>
@@ -210,28 +436,57 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       <div className={`health-panel health-${health.status}`}>
         <span className="health-indicator" />
         <div className="health-copy">
-          <strong>Backend {health.status === "checking" ? "checking" : health.status}</strong>
+          <strong>
+            {health.status === "online"
+              ? "Platform services available"
+              : health.status === "offline"
+                ? "Platform services unavailable"
+                : "Checking platform services"}
+          </strong>
           <span>
             {health.status === "online"
-              ? health.service
+              ? "All services are responding"
               : health.status === "offline"
-              ? "Service is not responding"
-              : "Checking service availability"}
+                ? "Please try again in a moment"
+                : "Service availability is being checked"}
           </span>
         </div>
         <div className="health-latency">
-          <span>API latency</span>
+          <span>Response time</span>
           <strong>{health.latency === null ? "--" : `${health.latency} ms`}</strong>
         </div>
       </div>
 
-      <div className="kpi-grid">
-        <MetricCard icon={<Users />} label="Registered users" value={users.length} />
-        <MetricCard icon={<CheckCircle2 />} label="Approved traders" value={metrics.approved} />
-        <MetricCard icon={<Clock3 />} label="Pending requests" value={metrics.pending} />
-        <MetricCard icon={<Activity />} label="AI chart scans" value={metrics.scanTotal} />
-        <MetricCard icon={<Activity />} label="Active scans today" value={metrics.scansToday} />
-      </div>
+      <section className="admin-metric-section" aria-labelledby="admin-revenue-heading">
+        <div className="admin-metric-heading">
+          <h2 id="admin-revenue-heading">Revenue &amp; orders</h2>
+          <span>All-time approved payments · USD</span>
+        </div>
+        <div className="admin-revenue-grid">
+          <MetricCard icon={<DollarSign />} label="Total revenue"
+            value={overviewLoading || overviewError ? "—" : overview?.totalRevenueUsd ?? 0}
+            formatter={formatUsd} />
+          <MetricCard icon={<ShoppingCart />} label="Pending orders"
+            value={overviewLoading || overviewError ? "—" : overview?.pendingOrders ?? 0} />
+          <MetricCard icon={<Users />} label="Active subscribers"
+            value={overviewLoading || overviewError ? "—" : overview?.activeSubscribers ?? 0} />
+        </div>
+        {overviewError && <div className="inline-error" role="alert">{overviewError}</div>}
+      </section>
+
+      <section className="admin-metric-section" aria-labelledby="admin-activity-heading">
+        <div className="admin-metric-heading">
+          <h2 id="admin-activity-heading">Platform activity</h2>
+          <span>Current account and scan totals</span>
+        </div>
+        <div className="kpi-grid">
+          <MetricCard icon={<Users />} label="Registered users" value={overview?.platform?.registeredUsers ?? users.length} />
+          <MetricCard icon={<CheckCircle2 />} label="Active subscriptions" value={overview?.platform?.activeSubscriptions ?? metrics.approved} />
+          <MetricCard icon={<Clock3 />} label="Pending approvals" value={overview?.platform?.pendingApprovals ?? metrics.pending} />
+          <MetricCard icon={<Activity />} label="AI chart scans" value={overview?.platform?.aiChartScans ?? metrics.scanTotal} />
+          <MetricCard icon={<Activity />} label="Active scans today" value={overview?.platform?.activeScansToday ?? metrics.scansToday} />
+        </div>
+      </section>
 
       <section className="panel activity-panel">
         <div className="section-heading">
@@ -250,7 +505,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                   <span>{formatDate(user.lastScanAt)}</span>
                 </div>
                 <span className="activity-scans tabular">{Number(user.scanCount) || 0} scans</span>
-                <StatusBadge approved={user.isApproved} />
+                <StatusBadge approved={user.subscriptionStatus === "active"} />
               </div>
             ))}
           </div>
@@ -259,7 +514,45 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
         )}
       </section>
 
-      <section className="panel users-panel">
+      <section className="admin-tools">
+        <div className="admin-tools-heading">
+          <div>
+            <p className="eyebrow">MANAGE PLATFORM</p>
+            <h2>Admin tools</h2>
+          </div>
+        </div>
+        <div className="admin-tools-tabs" role="tablist" aria-label="Admin tools">
+          <button type="button" role="tab" aria-selected={activeToolsTab === "users"}
+            aria-controls="admin-tool-users" className={`admin-tools-tab ${activeToolsTab === "users" ? "selected" : ""}`}
+            onClick={() => setActiveToolsTab("users")}>User control</button>
+          <button type="button" role="tab" aria-selected={activeToolsTab === "payments"}
+            aria-controls="admin-tool-payments" className={`admin-tools-tab ${activeToolsTab === "payments" ? "selected" : ""}`}
+            onClick={() => setActiveToolsTab("payments")}>Binance payment recipients</button>
+          <button type="button" role="tab" aria-selected={activeToolsTab === "plans"}
+            aria-controls="admin-tool-plans" className={`admin-tools-tab ${activeToolsTab === "plans" ? "selected" : ""}`}
+            onClick={() => setActiveToolsTab("plans")}>Subscription settings</button>
+          <button type="button" role="tab" aria-selected={activeToolsTab === "metrics"}
+            aria-controls="admin-tool-metrics" className={`admin-tools-tab ${activeToolsTab === "metrics" ? "selected" : ""}`}
+            onClick={() => setActiveToolsTab("metrics")}>Performance metrics</button>
+        </div>
+
+        {activeToolsTab === "payments" && (
+          <div id="admin-tool-payments" role="tabpanel">
+            <AdminPayments fbUser={fbUser} apiUrl={apiUrl} onPaymentsUpdated={refreshAdminData} />
+          </div>
+        )}
+        {activeToolsTab === "plans" && (
+          <div id="admin-tool-plans" role="tabpanel">
+            <AdminSubscriptionSettings fbUser={fbUser} apiUrl={apiUrl} />
+          </div>
+        )}
+        {activeToolsTab === "metrics" && (
+          <div id="admin-tool-metrics" role="tabpanel">
+            <AdminPerformanceMetrics fbUser={fbUser} apiUrl={apiUrl} />
+          </div>
+        )}
+
+      {activeToolsTab === "users" && (<section id="admin-tool-users" role="tabpanel" className="panel users-panel">
         <div className="section-heading users-heading">
           <div>
             <h2>User control</h2>
@@ -292,6 +585,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
 
         {userError && <div className="inline-error">{userError}</div>}
         {actionError && <div className="inline-error">{actionError}</div>}
+        {actionNotice && <div className="inline-success" role="status">{actionNotice}</div>}
         {loadingUsers ? (
           <div className="loading-state"><Loader2 className="icon spin" /> Loading users…</div>
         ) : (
@@ -301,7 +595,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                 <thead>
                   <tr>
                     <th>User</th><th>Role</th><th>Scans</th><th>Last scan</th>
-                    <th>Created</th><th>Access</th><th className="align-right">Actions</th>
+                    <th>Created</th><th>Subscription</th><th className="align-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -315,6 +609,9 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                       onChangeRole={(target) =>
                         setRoleConfirmation({ user, role: target })
                       }
+                      onDeleteUser={requestUserDeletion}
+                      onReviewPayment={openPendingReview}
+                      onToggleManualAccess={toggleManualAccess}
                     />
                   ))}
                 </tbody>
@@ -329,12 +626,16 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                   busy={busyUsers.has(user.uid)}
                   onToggleAccess={toggleAccess}
                   onChangeRole={(target) => setRoleConfirmation({ user, role: target })}
+                  onDeleteUser={requestUserDeletion}
+                  onReviewPayment={openPendingReview}
+                  onToggleManualAccess={toggleManualAccess}
                 />
               ))}
             </div>
             {!filteredUsers.length && <p className="empty-state">No users match this search.</p>}
           </>
         )}
+      </section>)}
       </section>
 
       {roleConfirmation && (
@@ -358,16 +659,186 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
           </div>
         </div>
       )}
+      {deleteConfirmation && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !busyUsers.has(deleteConfirmation.uid)) {
+            setDeleteConfirmation(null);
+            setDeletePhrase("");
+          }
+        }}>
+          <div className="confirm-modal delete-user-modal" role="dialog" aria-modal="true" aria-labelledby="delete-user-title">
+            <button
+              className="icon-button modal-close"
+              onClick={() => {
+                if (!busyUsers.has(deleteConfirmation.uid)) {
+                  setDeleteConfirmation(null);
+                  setDeletePhrase("");
+                }
+              }}
+              aria-label="Close"
+              disabled={busyUsers.has(deleteConfirmation.uid)}
+            >
+              <X className="icon" />
+            </button>
+            <div className="modal-symbol delete-modal-symbol"><Trash2 /></div>
+            <h2 id="delete-user-title">
+              {deleteConfirmation.deletionPending ? "Retry user deletion?" : "Permanently delete this user?"}
+            </h2>
+            <p>
+              This removes <strong>{deleteConfirmation.displayName || deleteConfirmation.email || deleteConfirmation.uid}</strong>,
+              their Firebase sign-in, profile, scans, subscription history, payment requests, and private payment receipts.
+              This cannot be undone. An incomplete deletion keeps the account locked until cleanup succeeds.
+            </p>
+            <label className="delete-confirm-field">
+              Type <strong>{deleteConfirmation.email || deleteConfirmation.uid}</strong> to confirm
+              <input
+                autoComplete="off"
+                value={deletePhrase}
+                onChange={(event) => setDeletePhrase(event.target.value)}
+                disabled={busyUsers.has(deleteConfirmation.uid)}
+              />
+            </label>
+            <div className="modal-actions">
+              <button
+                className="button button-secondary"
+                onClick={() => {
+                  setDeleteConfirmation(null);
+                  setDeletePhrase("");
+                }}
+                disabled={busyUsers.has(deleteConfirmation.uid)}
+              >
+                Cancel
+              </button>
+              <button
+                className="button button-danger"
+                onClick={deleteUser}
+                disabled={
+                  busyUsers.has(deleteConfirmation.uid) ||
+                  deletePhrase.trim().toLowerCase() !== (deleteConfirmation.email || deleteConfirmation.uid).toLowerCase()
+                }
+              >
+                {busyUsers.has(deleteConfirmation.uid)
+                  ? <><Loader2 className="icon spin" /> Deleting…</>
+                  : <><Trash2 className="icon" /> {deleteConfirmation.deletionPending ? "Retry delete" : "Delete permanently"}</>}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {pendingReview && (
+        <div className="modal-backdrop pending-review-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) closePendingReview();
+        }}>
+          <section className="pending-review-modal" role="dialog" aria-modal="true"
+            aria-labelledby="pending-review-title">
+            <header className="pending-review-heading">
+              <div>
+                <p className="eyebrow">PAYMENT REVIEW</p>
+                <h2 id="pending-review-title">Pending approval</h2>
+              </div>
+              <button type="button" className="icon-button" onClick={closePendingReview}
+                disabled={pendingReviewBusy} aria-label="Close payment review">
+                <X className="icon" />
+              </button>
+            </header>
+
+            <div className="pending-review-body">
+              <div className="pending-review-user">
+                <Avatar user={pendingUser || {}} />
+                <div>
+                  <strong>{pendingUser?.displayName || "Trader"}</strong>
+                  <span>{pendingUser?.email || "Email unavailable"}</span>
+                </div>
+              </div>
+
+              {pendingReviewLoading ? (
+                <div className="loading-state"><Loader2 className="icon spin" /> Loading payment details…</div>
+              ) : pendingPayment ? (
+                <>
+                  <dl className="pending-review-details">
+                    <div><dt>Plan</dt><dd>{pendingPayment.planName || "Subscription plan"}</dd></div>
+                    <div><dt>Duration</dt><dd>{pendingPayment.planDurationDays ? `${pendingPayment.planDurationDays} days` : "Not provided"}</dd></div>
+                    <div><dt>Plan price</dt><dd className="tabular">{formatPaymentAmount(pendingPayment.planAmountUsd ?? pendingPayment.amountUsd, "USD")}</dd></div>
+                    <div><dt>Amount submitted</dt><dd className="tabular">{formatPaymentAmount(submittedAmount, paymentCurrency)}</dd></div>
+                    <div><dt>Payment method</dt><dd>{pendingPayment.paymentMethod || pendingPayment.paymentMethodLabel || "Not provided"}</dd></div>
+                    <div><dt>Submitted</dt><dd>{formatDate(pendingPayment.createdAt)}</dd></div>
+                    <div><dt>Reference</dt><dd>{pendingPayment.referenceOrTxId || pendingPayment.txIdOrReference || "Not provided"}</dd></div>
+                  </dl>
+
+                  <div className="pending-proof-section">
+                    <div className="pending-proof-heading">
+                      <strong>Payment receipt</strong>
+                      {pendingPayment.proofImageDataUrl && (
+                        <div className="pending-proof-zoom">
+                          <button type="button" className="icon-button" aria-label="Zoom out"
+                            disabled={proofZoom <= 1} onClick={() => setProofZoom((zoom) => Math.max(1, zoom - 0.5))}>
+                            <ZoomOut className="icon" />
+                          </button>
+                          <span>{Math.round(proofZoom * 100)}%</span>
+                          <button type="button" className="icon-button" aria-label="Zoom in"
+                            disabled={proofZoom >= 2.5} onClick={() => setProofZoom((zoom) => Math.min(2.5, zoom + 0.5))}>
+                            <ZoomIn className="icon" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="pending-proof-viewport">
+                      {pendingPayment.proofImageDataUrl ? (
+                        <img
+                          src={pendingPayment.proofImageDataUrl}
+                          alt={`Payment receipt from ${pendingUser?.displayName || pendingUser?.email || "user"}`}
+                          style={{ width: `${proofZoom * 100}%` }}
+                        />
+                      ) : (
+                        <p className="empty-state">No receipt image is attached to this payment request.</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <label className="notes-field pending-review-reason">Rejection reason
+                    <textarea maxLength={500} value={pendingReviewReason}
+                      onChange={(event) => setPendingReviewReason(event.target.value)}
+                      placeholder="Required to reject this payment" />
+                  </label>
+                </>
+              ) : pendingReviewError ? null : (
+                <p className="empty-state">No pending payment request was found for this user.</p>
+              )}
+              {pendingReviewError && <div className="inline-error" role="alert">{pendingReviewError}</div>}
+            </div>
+
+            <footer className="pending-review-actions">
+              <button type="button" className="button button-secondary" onClick={closePendingReview}
+                disabled={pendingReviewBusy}>Close</button>
+              <button type="button" className="button button-danger"
+                onClick={() => reviewPendingPayment("reject")}
+                disabled={!pendingPayment || pendingReviewLoading || pendingReviewBusy || !pendingReviewReason.trim()}>
+                {pendingReviewBusy ? <Loader2 className="icon spin" /> : <XCircle className="icon" />}
+                Reject
+              </button>
+              <button type="button" className="button button-primary"
+                onClick={() => reviewPendingPayment("approve")}
+                disabled={!pendingPayment || pendingReviewLoading || pendingReviewBusy}>
+                {pendingReviewBusy ? <Loader2 className="icon spin" /> : <CheckCircle2 className="icon" />}
+                Approve
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
     </section>
   );
 }
 
-function MetricCard({ icon, label, value }) {
+function MetricCard({ icon, label, value, formatter }) {
+  const displayValue = typeof value === "number"
+    ? formatter ? formatter(value) : value.toLocaleString()
+    : value;
   return (
     <article className="metric-card">
       <span className="metric-icon">{icon}</span>
       <span className="metric-label">{label}</span>
-      <strong className="metric-value tabular">{value.toLocaleString()}</strong>
+      <strong className="metric-value tabular">{displayValue}</strong>
     </article>
   );
 }
@@ -379,7 +850,7 @@ function Avatar({ user }) {
 function StatusBadge({ approved }) {
   return (
     <span className={`status-badge ${approved ? "approved" : "pending"}`}>
-      {approved ? "Approved" : "Pending"}
+      {approved ? "Active" : "Locked"}
     </span>
   );
 }
@@ -393,27 +864,137 @@ function UserIdentity({ user }) {
   );
 }
 
-function UserActions({ user, self, busy, onToggleAccess, onChangeRole }) {
+function UserActions({
+  user,
+  self,
+  busy,
+  onToggleAccess,
+  onToggleManualAccess,
+  onChangeRole,
+  onDeleteUser,
+}) {
   if (self) return <span className="self-label">You</span>;
+  const deletionPending = Boolean(user.deletionPending);
+  const manualAccess = user.manualAccess === true;
+  const expiry = asDate(user.subscriptionExpiresAt);
+  const canRestore = !manualAccess && expiry && expiry.getTime() > Date.now();
+  const canRevoke = !manualAccess && user.isApproved &&
+    user.subscriptionStatus === "active" && user.role === "user";
+  const canChangeAccess = canRevoke || (!user.isApproved && canRestore);
+  const canGrantManualAccess = user.role === "user" &&
+    !manualAccess &&
+    !deletionPending &&
+    !user.pendingPaymentRequestId &&
+    user.billingStatus !== "pending_verification" &&
+    !canChangeAccess &&
+    user.subscriptionStatus !== "pending_approval";
+  const accessLabel = user.role === "admin"
+    ? "Admin access"
+    : canRevoke
+      ? "Revoke access"
+      : canChangeAccess
+        ? "Restore access"
+        : "Payment required";
   return (
     <div className="user-actions">
-      <button
-        className={`button button-small ${user.isApproved ? "button-danger" : "button-success"}`}
-        disabled={busy}
-        onClick={() => onToggleAccess(user)}
-      >
-        {busy ? <Loader2 className="icon spin" /> : null}
-        {user.isApproved ? "Revoke access" : "Approve access"}
-      </button>
-      <button className="button button-small button-secondary" disabled={busy}
+      {!manualAccess && !canGrantManualAccess && (
+        <button
+          className={`button button-small ${canRevoke ? "button-danger" : canChangeAccess ? "button-success" : "button-secondary"}`}
+          disabled={busy || deletionPending || !canChangeAccess || user.role === "admin"}
+          onClick={() => onToggleAccess(user)}
+          title={!canChangeAccess && user.role !== "admin" ? "An active paid subscription is required" : undefined}
+        >
+          {busy ? <Loader2 className="icon spin" /> : null}
+          {accessLabel}
+        </button>
+      )}
+      {(manualAccess || canGrantManualAccess) && (
+        <button
+          className={`button button-small ${manualAccess ? "button-danger" : "button-success"}`}
+          disabled={busy || deletionPending}
+          onClick={() => onToggleManualAccess(user)}
+          title={manualAccess ? "Revoke free tester access" : "Grant free access until manually revoked"}
+        >
+          {busy ? <Loader2 className="icon spin" /> : null}
+          {manualAccess ? "Revoke free access" : "Grant free access"}
+        </button>
+      )}
+      <button className="button button-small button-secondary" disabled={busy || deletionPending}
         onClick={() => onChangeRole(user.role === "admin" ? "user" : "admin")}>
         {user.role === "admin" ? "Demote" : "Promote"}
+      </button>
+      <button
+        className="button button-small button-danger user-delete-button"
+        disabled={busy}
+        onClick={() => onDeleteUser(user)}
+        aria-label={`Delete ${user.displayName || user.email || "user"}`}
+        title={deletionPending ? "Retry incomplete user deletion" : "Delete user and all associated data"}
+      >
+        {busy ? <Loader2 className="icon spin" /> : <Trash2 className="icon" />} Delete
       </button>
     </div>
   );
 }
 
-function UserRow({ user, self, busy, onToggleAccess, onChangeRole }) {
+function SubscriptionDetail({ user, onReviewPayment }) {
+  const expiry = asDate(user.subscriptionExpiresAt);
+  if (user.deletionPending) {
+    return <span className="subscription-detail expired"><strong>Deletion pending</strong></span>;
+  }
+  if (user.role === "admin") {
+    return <span className="subscription-detail active"><strong>Admin access</strong></span>;
+  }
+  if (user.manualAccess === true) {
+    return (
+      <span className="subscription-detail active manual-access-detail">
+        <strong>Free tester access</strong>
+        <small>Until revoked</small>
+      </span>
+    );
+  }
+  if (user.subscriptionStatus === "active") {
+    return (
+      <span className="subscription-detail active">
+        <strong>{user.activePlanName || "Active plan"} · {user.remainingDays}d left</strong>
+        <small>Expires {formatDate(user.subscriptionExpiresAt)}</small>
+      </span>
+    );
+  }
+  if (user.subscriptionStatus === "expired") {
+    return (
+      <span className="subscription-detail expired">
+        <strong>Expired</strong>
+        <small>Ended {formatDate(user.subscriptionExpiresAt)}</small>
+      </span>
+    );
+  }
+  if (user.subscriptionStatus === "pending_approval") {
+    return (
+      <button type="button" className="subscription-detail pending pending-review-trigger"
+        onClick={() => onReviewPayment(user)} aria-label={`Review pending payment from ${user.displayName || user.email || "user"}`}>
+        <strong>Pending approval</strong>
+        <small>Open receipt and review</small>
+      </button>
+    );
+  }
+  return (
+    <span className="subscription-detail locked">
+      <strong>Locked{expiry && expiry.getTime() > Date.now() ? ` · ${user.remainingDays}d remain` : ""}</strong>
+      {expiry && <small>Expiry {formatDate(user.subscriptionExpiresAt)}</small>}
+    </span>
+  );
+}
+
+function UserRow({
+  user,
+  self,
+  busy,
+  onToggleAccess,
+  onToggleManualAccess,
+  onChangeRole,
+  onDeleteUser,
+  onReviewPayment,
+}) {
   return (
     <tr>
       <td><UserIdentity user={user} /></td>
@@ -421,13 +1002,24 @@ function UserRow({ user, self, busy, onToggleAccess, onChangeRole }) {
       <td className="tabular">{Number(user.scanCount) || 0}</td>
       <td>{formatDate(user.lastScanAt)}</td>
       <td>{formatDate(user.createdAt)}</td>
-      <td><StatusBadge approved={user.isApproved} /></td>
-      <td className="align-right"><UserActions {...{ user, self, busy, onToggleAccess, onChangeRole }} /></td>
+      <td><SubscriptionDetail user={user} onReviewPayment={onReviewPayment} /></td>
+      <td className="align-right">
+        <UserActions {...{ user, self, busy, onToggleAccess, onToggleManualAccess, onChangeRole, onDeleteUser }} />
+      </td>
     </tr>
   );
 }
 
-function UserCard({ user, self, busy, onToggleAccess, onChangeRole }) {
+function UserCard({
+  user,
+  self,
+  busy,
+  onToggleAccess,
+  onToggleManualAccess,
+  onChangeRole,
+  onDeleteUser,
+  onReviewPayment,
+}) {
   return (
     <article className="user-card">
       <div className="user-card-top">
@@ -436,11 +1028,11 @@ function UserCard({ user, self, busy, onToggleAccess, onChangeRole }) {
       </div>
       <div className="user-card-data">
         <span>Scans <strong className="tabular">{Number(user.scanCount) || 0}</strong></span>
-        <span>Access <StatusBadge approved={user.isApproved} /></span>
+        <span>Subscription <SubscriptionDetail user={user} onReviewPayment={onReviewPayment} /></span>
         <span>Last scan <strong>{formatDate(user.lastScanAt)}</strong></span>
         <span>Created <strong>{formatDate(user.createdAt)}</strong></span>
       </div>
-      <UserActions {...{ user, self, busy, onToggleAccess, onChangeRole }} />
+      <UserActions {...{ user, self, busy, onToggleAccess, onToggleManualAccess, onChangeRole, onDeleteUser }} />
     </article>
   );
 }

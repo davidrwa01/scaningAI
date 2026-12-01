@@ -1,6 +1,9 @@
 {
   "name": "scaningai-backend",
   "version": "1.0.0",
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "type": "module",
   "scripts": {
     "start": "node server.js",
