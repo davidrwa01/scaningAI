@@ -138,7 +138,7 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
     <div className="marketing-site">
       <header className="marketing-header">
         <a className="marketing-brand" href="#home" aria-label="SMART-KORAFX home">
-          <img src="/logo.png" alt="" />
+          <img src="/logo.png" alt="SMART-KORAFX logo" />
           <span>SMART-KORAFX</span>
         </a>
         <nav className="marketing-nav" aria-label="Main navigation">
@@ -170,7 +170,7 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
         <section className="marketing-hero section-wrap">
           <div className="marketing-hero-copy">
             <p className="marketing-eyebrow"><span /> AI-ASSISTED CHART INTELLIGENCE</p>
-            <h1>Read the chart.<br /><span>See the structure.</span></h1>
+            <h1>AI Forex chart analysis.<br /><span>See the structure.</span></h1>
             <p className="marketing-hero-lede">
               Turn a Forex, Gold, Crypto, or Synthetic Index chart into a structured
               market breakdown with bias, entry zone, stop loss, and profit targets.
@@ -354,7 +354,7 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
         <div className="section-wrap">
           <div className="marketing-footer-top">
             <a className="marketing-brand" href="#home">
-              <img src="/logo.png" alt="" />
+              <img src="/logo.png" alt="SMART-KORAFX logo" />
               <span>SMART-KORAFX</span>
             </a>
             <p>AI-assisted chart intelligence for independent traders.</p>

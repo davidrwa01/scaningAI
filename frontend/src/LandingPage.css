@@ -19,7 +19,7 @@
 .marketing-brand span { font-size: 13px; font-weight: 760; letter-spacing: .035em; }
 .marketing-nav { display: flex; align-items: center; gap: clamp(12px, 2vw, 25px); }
 .marketing-nav a { color: var(--muted); font-size: 11px; font-weight: 600; text-decoration: none; white-space: nowrap; }
-.marketing-nav a:hover, .marketing-footer-bottom button:hover { color: var(--accent); }
+.marketing-nav a:hover, .marketing-footer-bottom button:hover { color: var(--accent-text); }
 .marketing-actions { display: flex; align-items: center; gap: 7px; }
 .marketing-actions .theme-toggle { width: 38px; min-width: 38px; min-height: 38px; }
 .marketing-signin, .marketing-start { min-height: 42px; }
@@ -29,14 +29,14 @@
 .marketing-eyebrow { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; color: var(--muted); font-size: 9px; font-weight: 750; letter-spacing: .14em; }
 .marketing-eyebrow > span { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .marketing-hero h1 { margin: 0; font-size: clamp(39px, 5vw, 59px); font-weight: 720; letter-spacing: -.055em; line-height: 1.05; }
-.marketing-hero h1 span { color: var(--accent); }
+.marketing-hero h1 span { color: var(--accent-text); }
 .marketing-hero-lede { max-width: 480px; margin: 19px 0 0; color: var(--muted); font-size: 14px; line-height: 1.75; }
 .marketing-market-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 20px; }
 .marketing-market-list span { border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; background: var(--surface); color: var(--muted); font-size: 9px; font-weight: 650; }
 .marketing-hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 15px; margin-top: 23px; }
 .marketing-main-cta { min-height: 46px; padding-right: 17px; padding-left: 17px; font-size: 12px; }
 .marketing-sample-link { display: inline-flex; min-height: 44px; align-items: center; gap: 7px; color: var(--text); font-size: 11px; font-weight: 650; text-decoration: none; }
-.marketing-sample-link:hover { color: var(--accent); }
+.marketing-sample-link:hover { color: var(--accent-text); }
 .marketing-hero-note { margin: 15px 0 0; color: var(--muted); font-size: 10px; line-height: 1.55; }
 
 .sample-scan-card { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
@@ -45,7 +45,7 @@
 .sample-scan-title > span:last-child { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .sample-scan-title strong { font-size: 11px; }
 .sample-scan-title small { color: var(--muted); font-size: 9px; }
-.sample-scan-symbol { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--border); border-radius: 6px; color: var(--accent); }
+.sample-scan-symbol { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--border); border-radius: 6px; color: var(--accent-text); }
 .sample-scan-symbol svg { width: 16px; height: 16px; }
 .sample-scan-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 8px; font-weight: 750; letter-spacing: .08em; }
 .sample-scan-status > span { width: 6px; height: 6px; border-radius: 50%; background: var(--approved-text); }
@@ -56,7 +56,7 @@
 .sample-chart { position: relative; height: 154px; margin: 0 14px; overflow: hidden; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-subtle); }
 .sample-chart svg { display: block; width: 100%; height: 100%; }
 .sample-chart svg > line { stroke: var(--border); stroke-width: 1; }
-.sample-chart svg > path { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.sample-chart svg > path { fill: none; stroke: var(--accent-text); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .sample-chart svg .sample-line-target { stroke: var(--target-text); stroke-dasharray: 4 4; }
 .sample-chart svg .sample-line-entry { stroke: var(--entry-text); stroke-dasharray: 4 4; }
 .sample-chart svg .sample-line-stop { stroke: var(--stop-text); stroke-dasharray: 4 4; }
@@ -75,10 +75,10 @@
 .sample-level.entry span, .sample-level.stop span, .sample-level.target span { color: inherit; opacity: .8; }
 .sample-pattern-list { display: flex; flex-wrap: wrap; gap: 5px; padding: 10px 14px 0; }
 .sample-pattern-list span { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; color: var(--muted); font-size: 8px; }
-.sample-pattern-list svg { width: 11px; height: 11px; color: var(--accent); }
+.sample-pattern-list svg { width: 11px; height: 11px; color: var(--accent-text); }
 .sample-analysis { margin: 12px 14px 0; border-top: 1px solid var(--border); padding: 10px 0 0; }
 .sample-analysis > span { display: flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; }
-.sample-analysis > span svg { width: 13px; height: 13px; color: var(--accent); }
+.sample-analysis > span svg { width: 13px; height: 13px; color: var(--accent-text); }
 .sample-analysis p { margin: 6px 0 0; color: var(--muted); font-size: 9px; line-height: 1.55; }
 .sample-scan-footer { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--border); margin-top: 10px; padding: 8px 14px; color: var(--muted); font-size: 8px; }
 .sample-scan-footer svg { width: 12px; height: 12px; }
@@ -110,7 +110,7 @@
 .marketing-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
 .marketing-step-card { min-height: 180px; border: 1px solid var(--border); border-radius: 7px; padding: 17px; background: var(--surface); }
 .marketing-step-top { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 9px; font-weight: 700; }
-.marketing-step-icon { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--border); border-radius: 6px; color: var(--accent); }
+.marketing-step-icon { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--border); border-radius: 6px; color: var(--accent-text); }
 .marketing-step-icon svg { width: 16px; height: 16px; }
 .marketing-step-card h3 { margin: 18px 0 7px; font-size: 13px; }
 .marketing-step-card p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.65; }
@@ -136,7 +136,7 @@
 .marketing-faq-list details { border-bottom: 1px solid var(--border); }
 .marketing-faq-list summary { display: flex; min-height: 53px; align-items: center; justify-content: space-between; gap: 14px; color: var(--text); font-size: 11px; font-weight: 650; cursor: pointer; list-style: none; }
 .marketing-faq-list summary::-webkit-details-marker { display: none; }
-.marketing-faq-list summary > span { color: var(--accent); font-size: 18px; font-weight: 400; }
+.marketing-faq-list summary > span { color: var(--accent-text); font-size: 18px; font-weight: 400; }
 .marketing-faq-list details[open] summary > span { transform: rotate(45deg); }
 .marketing-faq-list details > p { max-width: 720px; margin: 0 0 17px; color: var(--muted); font-size: 10px; line-height: 1.7; }
 
@@ -145,7 +145,7 @@
 .marketing-footer-top > p { flex: 1; margin: 0; color: var(--muted); font-size: 10px; }
 .marketing-socials { display: flex; align-items: center; gap: 6px; }
 .marketing-socials a { display: grid; width: 35px; height: 35px; place-items: center; border: 1px solid var(--border); border-radius: 50%; color: var(--muted); }
-.marketing-socials a:hover { border-color: var(--accent); color: var(--accent); }
+.marketing-socials a:hover { border-color: var(--accent); color: var(--accent-text); }
 .marketing-socials svg { width: 15px; height: 15px; }
 .marketing-footer-disclaimer { margin-top: 19px; border-top: 1px solid var(--border); padding-top: 13px; color: var(--muted); font-size: 9px; line-height: 1.7; }
 .marketing-footer-disclaimer strong { color: var(--text); }
@@ -226,12 +226,12 @@
 .marketing-main-cta, .marketing-plan-button { border-radius: 7px; }
 .sample-scan-card, .marketing-metric-card, .marketing-method-grid,
 .marketing-step-card, .marketing-plan-card { border-radius: 10px; }
-.sample-scan-card { box-shadow: 0 12px 32px rgb(15 23 42 / 6%); }
+.sample-scan-card { box-shadow: 0 12px 32px rgb(0 0 0 / 6%); }
 .sample-chart { border-radius: 7px; }
 .marketing-metric-card, .marketing-step-card { transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
-.marketing-metric-card:hover, .marketing-step-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgb(15 23 42 / 6%); }
+.marketing-metric-card:hover, .marketing-step-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgb(0 0 0 / 6%); }
 .marketing-plan-card { transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
-.marketing-plan-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgb(15 23 42 / 6%); }
+.marketing-plan-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgb(0 0 0 / 6%); }
 .marketing-faq-list summary { min-height: 58px; }
 .auth-dialog { box-shadow: 0 24px 70px rgb(0 0 0 / 20%); }
 

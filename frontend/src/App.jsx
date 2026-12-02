@@ -14,6 +14,7 @@ import Billing from "./Billing.jsx";
 import WaitingApprovalPage from "./WaitingApprovalPage.jsx";
 import KodaAssistant from "./KodaAssistant.jsx";
 import LandingPage from "./LandingPage.jsx";
+import usePageSeo from "./usePageSeo.js";
 import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
 import {
   Activity,
@@ -328,6 +329,27 @@ export default function App() {
     setSidebarOpen(false);
   };
 
+  const pageSeo = !fbUser
+    ? {
+      title: "Smart-Korafx | AI Forex Chart Analysis & Trading Insights",
+      description: "Analyze multi-timeframe Forex and synthetic index charts (4H, 1H, 15M) with AI-powered Smart Money Concepts, Candle Range Theory, and strict 1:2 risk-to-reward setups.",
+    }
+    : !profile
+      ? {
+        title: "Smart-Korafx | Account",
+        description: "Access your Smart-Korafx account.",
+      }
+      : !hasActiveSubscription(profile)
+        ? {
+          title: "Smart-Korafx | Subscription",
+          description: "Manage your Smart-Korafx subscription and account access.",
+        }
+        : {
+          title: `Smart-Korafx | ${activeTab === "admin" ? "Admin" : activeTab === "billing" ? "Plans & Billing" : activeTab === "history" ? "Scan History" : activeTab === "scanner" ? "Chart Scanner" : "Dashboard"}`,
+          description: "AI-assisted Forex and synthetic index chart analysis with Smart-Korafx.",
+        };
+  usePageSeo(pageSeo.title, pageSeo.description);
+
   if (authLoading) {
     return <div className="screen-center" role="status" aria-label="Loading">
       <Loader2 className="icon spin loading-icon" />
@@ -418,7 +440,7 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigateTo("dashboard"); }}>
-          <img src="/logo.png" alt="" className="brand-logo" />
+          <img src="/logo.png" alt="SMART-KORAFX logo" className="brand-logo" />
           <span className="brand-name">SMART-KORAFX</span>
           {profile.role === "admin" && <span className="role-badge admin">ADMIN</span>}
         </a>

@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /dashboard
+Disallow: /account
+Disallow: /billing
+Disallow: /history
+Disallow: /scanner
+
+Sitemap: https://www.smartkora.site/sitemap.xml
