@@ -276,7 +276,7 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
             </div>
             <div className="marketing-steps">
               <StepCard number="01" icon={<ShieldCheck />} title="Register & choose a plan">
-                Create an account, choose a subscription, and submit your Binance payment proof for review.
+                Create an account, choose a subscription, and submit your payment reference and receipt for review.
               </StepCard>
               <StepCard number="02" icon={<Upload />} title="Upload a chart image">
                 Select a clear TradingView or MT5 screenshot from desktop, Android, or iOS.
@@ -319,7 +319,7 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
             </div>
             <p className="marketing-payment-note">
               <span className="marketing-payment-mark"><Check /></span>
-              Binance Email / Pay ID or wallet payment. Access activates after an administrator verifies your payment.
+              Payment options appear at checkout. Access activates after an administrator verifies your payment.
             </p>
             {planLoadStatus === "unavailable" && (
               <p className="marketing-plan-status" role="status">

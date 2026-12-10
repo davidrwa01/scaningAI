@@ -512,24 +512,30 @@ a { color: inherit; }
 .billing-section { display: flex; flex-direction: column; gap: 11px; }
 .billing-section > .section-heading h2 { margin: 0; font-size: 16px; }
 .billing-section > .section-heading p { margin: 5px 0 0; font-size: 11px; }
-.plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 9px; }
+.plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); align-items: stretch; gap: 9px; }
 .plan-card, .payment-method-card { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 9px; border: 1px solid var(--border); border-radius: 7px; padding: 13px; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .plan-card:hover, .payment-method-card:hover { background: var(--surface-subtle); }
 .plan-card.selected, .payment-method-card.selected { border-color: var(--accent); background: var(--surface-subtle); }
-.plan-card-top { display: flex; justify-content: space-between; gap: 8px; }
+.plan-card { min-height: 165px; }
+.plan-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .plan-card-top strong, .payment-method-card strong { font-size: 12px; }
 .plan-card-top > span, .payment-method-card > span { color: var(--muted); font-size: 10px; }
-.plan-card-top > .plan-popular-badge { border-radius: 4px; padding: 2px 5px; background: var(--approved-bg); color: var(--approved-text); font-size: 8px; font-weight: 700; text-transform: uppercase; }
 .plan-price { font-size: 21px; }
-.plan-rate { color: var(--muted); font-size: 10px; }
-.plan-benefits { border-top: 1px solid var(--border); padding-top: 8px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.plan-benefits { display: flex; flex-direction: column; gap: 4px; margin: auto 0 0; border-top: 1px solid var(--border); padding: 8px 0 0; color: var(--muted); font-size: 10px; line-height: 1.4; }
+.plan-benefit { display: flex; gap: 6px; }
+.plan-benefit::before { content: "•"; color: var(--accent-text); font-weight: 800; }
 .payment-instructions > .section-heading { margin-bottom: 12px; }
+.payment-instructions > .section-heading h2 { font-size: 15px; }
 .payment-amount-line { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; border: 1px solid var(--border); border-radius: 6px; padding: 10px; background: var(--surface-subtle); font-size: 11px; }
 .payment-amount-line > span { flex: 1; color: var(--muted); }
 .payment-amount-line > strong { color: var(--text); font-size: 17px; }
 .payment-amount-line > .payment-crypto-amount { flex: 0 0 100%; color: var(--approved-text); font-size: 10px; }
 .payment-method-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-top: 12px; }
-.payment-method-card { gap: 5px; padding: 10px; }
+.payment-method-card { gap: 5px; border-color: #EAB308; padding: 10px; }
+.payment-method-card:hover { border-color: #FACC15; background: color-mix(in srgb, #FACC15 8%, var(--surface)); }
+.payment-method-card.selected, .payment-method-card.selected:hover { border-color: #FACC15; background: #FACC15; color: #09090B; }
+.payment-method-card.selected strong { color: #09090B; }
+.payment-method-card.selected > span { color: #27272A; }
 .recipient-details { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
 .recipient-details > div { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
 .recipient-details > div > span { color: var(--muted); font-size: 10px; }
@@ -557,6 +563,8 @@ a { color: inherit; }
 .local-payment-modal-footer .button { min-height: 44px; }
 .payment-warning { margin: 10px 0 0; border-left: 2px solid var(--pending-text); padding: 7px 10px; background: var(--pending-bg); color: var(--pending-text); font-size: 10px; line-height: 1.5; }
 .payment-copy-summary { margin-top: 8px; }
+.payment-instructions .payment-submit-panel { margin-top: 15px; border-top: 1px solid var(--border); padding: 15px 0 0; }
+.payment-submit-panel h3 { margin: 0; font-size: 13px; }
 .payment-proof-form { display: flex; flex-direction: column; gap: 11px; margin-top: 13px; }
 .payment-proof-form .notes-field input { font-weight: 400; }
 .payment-proof-picker { display: flex; min-height: 48px; align-items: center; gap: 9px; border: 1px dashed var(--border); border-radius: 6px; padding: 10px 12px; color: var(--muted); font-size: 11px; cursor: pointer; }
@@ -729,6 +737,27 @@ a { color: inherit; }
 .admin-performance-grid input { min-height: 38px; padding: 8px 9px; font-size: 11px; }
 .admin-performance-wide { grid-column: 1 / -1; }
 .admin-performance-disclosure { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.5; }
+.admin-email-panel { padding: 17px; }
+.admin-email-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 18px; margin-top: 15px; }
+.admin-email-form { display: flex; flex-direction: column; gap: 12px; }
+.admin-email-form .notes-field { font-size: 10px; }
+.admin-email-form select { width: 100%; min-height: 40px; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; background: var(--surface); color: var(--text); font: inherit; }
+.admin-email-form textarea { min-height: 170px; resize: vertical; font-weight: 400; }
+.admin-email-form > .button { align-self: flex-start; }
+.admin-email-history { min-width: 0; }
+.admin-email-history .section-heading { align-items: center; margin-bottom: 10px; }
+.admin-email-history .section-heading h3 { margin: 0; font-size: 13px; }
+.admin-email-history .section-heading p { margin: 3px 0 0; font-size: 9px; }
+.admin-email-history .icon-button { flex: 0 0 auto; }
+.admin-email-log-list { display: flex; flex-direction: column; }
+.admin-email-log { display: flex; min-width: 0; flex-direction: column; gap: 4px; border-top: 1px solid var(--border); padding: 10px 0; }
+.admin-email-log-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.admin-email-log-heading strong { min-width: 0; overflow-wrap: anywhere; font-size: 10px; }
+.admin-email-log > span, .admin-email-log > small { overflow-wrap: anywhere; color: var(--muted); font-size: 9px; line-height: 1.45; }
+.admin-email-log > .admin-email-log-error { color: var(--error-text); }
+.admin-email-status { flex: 0 0 auto; border-radius: 4px; padding: 3px 6px; background: var(--surface-subtle); color: var(--muted); font-size: 8px; font-weight: 700; text-transform: uppercase; }
+.admin-email-status.sent { background: var(--approved-bg); color: var(--approved-text); }
+.admin-email-status.failed { background: var(--error-bg); color: var(--error-text); }
 .admin-payments-heading h2 { margin: 0; font-size: 16px; }
 .admin-payments-heading p { margin: 5px 0 0; font-size: 11px; }
 .admin-payment-row { display: grid; grid-template-columns: minmax(130px, 1.1fr) minmax(150px, 1fr) minmax(130px, 1fr) auto minmax(190px, auto); align-items: center; gap: 12px; border-top: 1px solid var(--border); padding: 12px 0; }
@@ -806,6 +835,7 @@ a { color: inherit; }
 @media (max-width: 900px) {
   .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .admin-payment-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-email-layout { grid-template-columns: minmax(0, 1fr); }
   .scanner-grid { grid-template-columns: 1fr; }
   .dashboard-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-content-grid { grid-template-columns: 1fr; }

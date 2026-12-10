@@ -600,8 +600,8 @@ export default function Billing({
       <div className="page-heading billing-heading">
         <div>
           <p className="eyebrow">SUBSCRIPTION</p>
-          <h1>{lockedPage ? "Choose a subscription plan" : "Plans & billing"}</h1>
-          <p className="muted">Choose a plan, pay with a configured method, and submit the receipt for manual review.</p>
+          <h1>{lockedPage ? "Choose a plan" : "Plans & billing"}</h1>
+          <p className="muted">Select a plan, pay, then submit your transaction reference and receipt.</p>
         </div>
         {onBack && <button className="button button-secondary" onClick={onBack}><ArrowLeft className="icon" /> Back</button>}
       </div>
@@ -663,35 +663,43 @@ export default function Billing({
 
       <section className="billing-section">
         <div className="section-heading">
-          <div><h2>Choose your plan</h2><p className="muted">Full chart scanning access activates after admin approval.</p></div>
+          <div><h2>1. Choose plan</h2></div>
         </div>
         {loadingConfig ? (
           <div className="loading-state"><Loader2 className="icon spin" /> Loading plans and payment instructions…</div>
         ) : config?.plans?.length ? (
           <div className="plan-grid">
-            {config.plans.map((plan) => (
-              <button
-                type="button"
-                key={plan.id}
-                className={`plan-card ${selectedPlanId === plan.id ? "selected" : ""}`}
-                aria-pressed={selectedPlanId === plan.id}
-                onClick={() => {
-                  setSelectedPlanId(plan.id);
-                  setSelectedLocalAmount(null);
-                }}
-              >
-                <span className="plan-card-top">
-                  <strong>{plan.name}</strong>
-                  {plan.id === "1-month" && <span className="plan-popular-badge">Popular</span>}
-                  <span>{plan.days} days</span>
-                </span>
-                <strong className="plan-price tabular">{formatPrice(plan.priceUsd)}</strong>
-                <span className="plan-rate tabular">{formatPrice(plan.monthlyRateUsd)} effective monthly</span>
-                <span className="plan-benefits">{plan.features?.length
-                  ? plan.features.join(" · ")
-                  : "AI chart scans · Scan history · Market breakdown"}</span>
-              </button>
-            ))}
+            {config.plans.map((plan) => {
+              const planBenefits = Array.isArray(plan.features)
+                ? plan.features.filter((feature) => typeof feature === "string" && feature.trim()).slice(0, 4)
+                : [];
+              const benefits = planBenefits.length
+                ? planBenefits
+                : ["AI chart scans", "Scan history", "Market breakdown"];
+              return (
+                <button
+                  type="button"
+                  key={plan.id}
+                  className={`plan-card ${selectedPlanId === plan.id ? "selected" : ""}`}
+                  aria-pressed={selectedPlanId === plan.id}
+                  onClick={() => {
+                    setSelectedPlanId(plan.id);
+                    setSelectedLocalAmount(null);
+                  }}
+                >
+                  <span className="plan-card-top">
+                    <strong>{plan.name}</strong>
+                    <span>{plan.days} days</span>
+                  </span>
+                  <strong className="plan-price tabular">{formatPrice(plan.priceUsd)}</strong>
+                  <span className="plan-benefits">
+                    {benefits.map((benefit, index) => (
+                      <span className="plan-benefit" key={`${plan.id}-${index}`}>{benefit}</span>
+                    ))}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         ) : (
           <div className="inline-error">Subscription plans aren't available right now. Please try again later.</div>
@@ -701,8 +709,7 @@ export default function Billing({
       <section className="panel payment-instructions">
         <div className="section-heading">
           <div>
-            <h2><CreditCard className="icon" /> Payment instructions</h2>
-            <p className="muted">Choose a payment option, then review the amount and instructions before sending.</p>
+            <h2><CreditCard className="icon" /> 2. Select payment method &amp; complete</h2>
           </div>
           <button type="button" className="icon-button billing-refresh-button"
             onClick={() => loadPaymentConfig().catch((loadError) => {
@@ -811,51 +818,51 @@ export default function Billing({
           <p className="billing-inline-error">Payment options aren't available right now. Please try again later.</p>
         )}
         {copyMessage && <p className="copy-feedback" role="status">{copyMessage}</p>}
-      </section>
 
-      <section className="panel payment-submit-panel">
-        <div className="section-heading">
-          <div><h2>Submit payment proof</h2><p className="muted">Your receipt is private and visible to administrators only.</p></div>
-        </div>
-        {pendingPayment && (
-          <div className="payment-pending-notice"><Clock3 className="icon" />
-            A payment is already waiting for review. You can submit another after it is approved or rejected.
+        <div className="payment-submit-panel">
+          <div className="section-heading">
+            <div><h3>Complete payment</h3></div>
           </div>
-        )}
-        <form className="payment-proof-form" onSubmit={handleSubmit}>
-          {isLocalPayment && (
-            <div className="local-amount-confirmed">
-              <span>
-                {confirmedLocalAmount
-                  ? `Selected: ${selectedMethod.paymentMethod} · ${Number(confirmedLocalAmount.amountEntered).toLocaleString()} ${confirmedLocalAmount.currency}`
-                  : "Confirm your local payment amount before continuing."}
-              </span>
-              <button type="button" className="text-link" onClick={openAmountModal}>
-                {confirmedLocalAmount ? "Change amount" : "Enter amount"}
-              </button>
+          {pendingPayment && (
+            <div className="payment-pending-notice"><Clock3 className="icon" />
+              A payment is already waiting for review. You can submit another after it is approved or rejected.
             </div>
           )}
-          <label className="notes-field">{isLocalPayment
-            ? "Mobile money transaction ID or sender reference"
-            : "Binance order ID, TxID, or sender reference"}
-            <input maxLength={200} required value={reference} onChange={(event) => setReference(event.target.value)}
-              placeholder={isLocalPayment ? "Enter the MTN MoMo reference" : "Enter the transfer reference"} />
-          </label>
-          <label className="payment-proof-picker">
-            <Upload className="icon" />
-            <span>{proof ? `${proof.fileName} · ${(proof.size / 1024).toFixed(0)} KB after compression` : "Choose payment screenshot (JPEG, PNG, WebP; up to 5 MB)"}</span>
-            <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleProofSelect} />
-          </label>
-          {proofPreview && <img className="payment-proof-preview" src={proofPreview} alt="Compressed payment proof preview" />}
-          <button className="button button-primary" type="submit"
-            disabled={submitting || loadingConfig || pendingPayment || config?.proofUploadAvailable === false ||
-              !selectedPlan || !selectedMethod || !proof || (isLocalPayment && !confirmedLocalAmount)}>
-            {submitting ? <><Loader2 className="icon spin" /> Submitting proof…</> : "Submit for admin review"}
-          </button>
-        </form>
-        {pendingPayment && (
-          <p className="billing-muted-note">Your existing scanning access is not extended by a pending request. It changes only after approval.</p>
-        )}
+          <form className="payment-proof-form" onSubmit={handleSubmit}>
+            {isLocalPayment && (
+              <div className="local-amount-confirmed">
+                <span>
+                  {confirmedLocalAmount
+                    ? `Selected: ${selectedMethod.paymentMethod} · ${Number(confirmedLocalAmount.amountEntered).toLocaleString()} ${confirmedLocalAmount.currency}`
+                    : "Confirm your local payment amount before continuing."}
+                </span>
+                <button type="button" className="text-link" onClick={openAmountModal}>
+                  {confirmedLocalAmount ? "Change amount" : "Enter amount"}
+                </button>
+              </div>
+            )}
+            <label className="notes-field">{isLocalPayment
+              ? "Mobile money transaction ID or sender reference"
+              : "Binance order ID, TxID, or sender reference"}
+              <input maxLength={200} required value={reference} onChange={(event) => setReference(event.target.value)}
+                placeholder={isLocalPayment ? "Enter the MTN MoMo reference" : "Enter the transfer reference"} />
+            </label>
+            <label className="payment-proof-picker">
+              <Upload className="icon" />
+              <span>{proof ? `${proof.fileName} · ${(proof.size / 1024).toFixed(0)} KB after compression` : "Choose payment screenshot (JPEG, PNG, WebP; up to 5 MB)"}</span>
+              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleProofSelect} />
+            </label>
+            {proofPreview && <img className="payment-proof-preview" src={proofPreview} alt="Compressed payment proof preview" />}
+            <button className="button button-primary" type="submit"
+              disabled={submitting || loadingConfig || pendingPayment || config?.proofUploadAvailable === false ||
+                !selectedPlan || !selectedMethod || !proof || (isLocalPayment && !confirmedLocalAmount)}>
+              {submitting ? <><Loader2 className="icon spin" /> Submitting proof…</> : "Submit for admin review"}
+            </button>
+          </form>
+          {pendingPayment && (
+            <p className="billing-muted-note">Your existing scanning access is not extended by a pending request. It changes only after approval.</p>
+          )}
+        </div>
       </section>
 
       <section className="panel payment-history-panel">

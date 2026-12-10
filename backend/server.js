@@ -5,6 +5,8 @@ import admin from "firebase-admin";
 import { GoogleGenAI, Type } from "@google/genai";
 import { Agent, setGlobalDispatcher } from "undici";
 import { auth, db } from "./firebaseAdmin.js";
+import { customAdminEmail, sendTransactionalEmail } from "./emailService.js";
+import { createEmailNotifications } from "./emailNotifications.js";
 
 // Prevent premature UND_ERR_HEADERS_TIMEOUT during vision + structured JSON generation
 setGlobalDispatcher(
@@ -810,6 +812,9 @@ async function verifyUser(req, res, next) {
       };
       await userRef.set(newProfile);
       req.userProfile = newProfile;
+      void emailNotifications.notifyNewRegistration(newProfile).catch((notificationError) => {
+        console.error("Could not queue new-registration emails:", notificationError.code, notificationError.message);
+      });
     } else {
       let profile = snap.data();
       if (isDefaultAdmin && (profile.role !== "admin" || !profile.isApproved)) {
@@ -876,6 +881,12 @@ function getSubscriptionResponse(userProfile, now = Date.now()) {
       : 0,
   };
 }
+
+const emailNotifications = createEmailNotifications({
+  db,
+  auth,
+  hasActiveSubscription,
+});
 
 // Route: Health check
 app.get("/", (_req, res) => {
@@ -1716,7 +1727,17 @@ app.post("/api/admin/payments/:paymentId/review", verifyUser, requireAdmin, asyn
           reviewedAt,
           reviewedBy,
         });
-        return { status: "approved", subscriptionExpiresAt };
+        return {
+          status: "approved",
+          subscriptionExpiresAt,
+          notificationUser: {
+            uid: userRef.id,
+            email: user.email || "",
+            displayName: user.displayName || "",
+            activePlanName: payment.planName,
+            subscriptionExpiresAt,
+          },
+        };
       }
 
       transaction.update(paymentRef, {
@@ -1742,11 +1763,100 @@ app.post("/api/admin/payments/:paymentId/review", verifyUser, requireAdmin, asyn
       return { status: "rejected" };
     });
 
-    res.json({ success: true, paymentId: paymentRef.id, ...result });
+    const { notificationUser, ...reviewResult } = result;
+    if (notificationUser) {
+      void emailNotifications.notifySubscriptionActivated(notificationUser, {
+        paymentId: paymentRef.id,
+      }).catch((notificationError) => {
+        console.error("Could not queue subscription activation email:", notificationError.code, notificationError.message);
+      });
+    }
+    res.json({ success: true, paymentId: paymentRef.id, ...reviewResult });
   } catch (err) {
     if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
     console.error("Admin payment review error:", err.code, err.message);
     res.status(500).json({ error: "Failed to review payment request." });
+  }
+});
+
+// Admin email delivery history and direct user messages
+app.get("/api/admin/email-logs", verifyUser, requireAdmin, async (_req, res) => {
+  try {
+    const snapshot = await db.collection("emailLogs").orderBy("createdAt", "desc").limit(100).get();
+    const emails = snapshot.docs.map((document) => {
+      const email = document.data();
+      return {
+        id: document.id,
+        workflow: email.workflow || "unknown",
+        userId: email.userId || "",
+        recipientEmail: email.recipientEmail || "",
+        subject: email.subject || "",
+        status: email.status || "unknown",
+        attemptedAt: email.attemptedAt || email.createdAt || "",
+        sentAt: email.sentAt || "",
+        failedAt: email.failedAt || "",
+        error: email.error || "",
+        triggeredByUid: email.triggeredByUid || "",
+      };
+    });
+    res.json({ emails });
+  } catch (error) {
+    console.error("Could not load email delivery history:", error.code, error.message);
+    res.status(500).json({ error: "Email delivery history could not be loaded." });
+  }
+});
+
+app.post("/api/admin/emails/send", verifyUser, requireAdmin, async (req, res) => {
+  const uid = typeof req.body?.userId === "string" ? req.body.userId.trim() : "";
+  const subject = typeof req.body?.subject === "string" ? req.body.subject.trim() : "";
+  const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  if (!uid || uid.length > 128 || /[\/\u0000-\u001f]/.test(uid)) {
+    return res.status(400).json({ error: "Choose a valid registered user." });
+  }
+  if (!subject || subject.length > 160 || /[\r\n]/.test(subject)) {
+    return res.status(400).json({ error: "Enter an email subject of 1–160 characters on one line." });
+  }
+  if (!message || message.length > 10000) {
+    return res.status(400).json({ error: "Enter an email message of 1–10,000 characters." });
+  }
+
+  try {
+    const userRef = db.collection("users").doc(uid);
+    const userSnap = await userRef.get();
+    if (!userSnap.exists) return res.status(404).json({ error: "User not found." });
+    const user = userSnap.data();
+    if (user.deletionPending || user.deleted) {
+      return res.status(409).json({ error: "Email cannot be sent to a deleted or pending-deletion account." });
+    }
+
+    let authUser;
+    try {
+      authUser = await auth.getUser(uid);
+    } catch (authError) {
+      if (authError.code === "auth/user-not-found") {
+        return res.status(404).json({ error: "The user's sign-in account no longer exists." });
+      }
+      throw authError;
+    }
+    const recipient = authUser.email || user.email || "";
+    if (!recipient) return res.status(409).json({ error: "This user does not have a registered email address." });
+
+    const delivery = await sendTransactionalEmail(db, {
+      ...customAdminEmail({ subject, message }),
+      to: recipient,
+      workflow: "admin_manual",
+      userId: uid,
+      triggeredByUid: req.userProfile.uid,
+    });
+    if (!delivery.success) {
+      return res.status(502).json({
+        error: delivery.error || "The email could not be delivered. Check the email delivery history.",
+      });
+    }
+    res.json({ success: true, emailId: delivery.logId, recipientEmail: recipient });
+  } catch (error) {
+    console.error("Admin email send failed:", error.code, error.message);
+    res.status(500).json({ error: "The email could not be sent." });
   }
 });
 
@@ -2044,6 +2154,8 @@ app.delete("/api/admin/users/:uid", verifyUser, requireAdmin, async (req, res) =
     });
   }
 });
+
+emailNotifications.startReminderJob();
 
 const PORT = process.env.PORT || 5000;
 

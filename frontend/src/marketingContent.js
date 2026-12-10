@@ -25,9 +25,9 @@ export const LANDING_FAQS = [
       "SMART-KORAFX is designed for Forex, Gold, Crypto, and Synthetic Index chart images. Upload a clear chart with its symbol and timeframe visible; the analysis depends on the information present in the image.",
   },
   {
-    question: "How do Binance payments and approval work?",
+    question: "How do payments and approval work?",
     answer:
-      "Choose a plan, follow the Binance Email / Pay ID or wallet instructions shown after registration, then submit your transaction reference and payment screenshot. Scanner access begins after an administrator verifies and approves the payment.",
+      "Choose a plan, follow the payment instructions shown at checkout, then submit your transaction reference and payment screenshot. Scanner access begins after an administrator verifies and approves the payment.",
   },
   {
     question: "What happens when my subscription expires?",

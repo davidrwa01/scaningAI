@@ -104,6 +104,15 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [pendingReviewReason, setPendingReviewReason] = useState("");
   const [proofZoom, setProofZoom] = useState(1);
   const pendingReviewRequestId = useRef(0);
+  const [emailTargetUid, setEmailTargetUid] = useState("");
+  const [emailSubject, setEmailSubject] = useState("");
+  const [emailMessage, setEmailMessage] = useState("");
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailError, setEmailError] = useState("");
+  const [emailNotice, setEmailNotice] = useState("");
+  const [emailLogs, setEmailLogs] = useState([]);
+  const [emailLogsLoading, setEmailLogsLoading] = useState(false);
+  const [emailLogsError, setEmailLogsError] = useState("");
 
   const loadUsers = async () => {
     setLoadingUsers(true);
@@ -228,6 +237,47 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       setHealth({ status: "offline", latency: Math.round(performance.now() - startedAt), service: "" });
     } finally {
       setHealthLoading(false);
+    }
+  };
+
+  const loadEmailLogs = async () => {
+    setEmailLogsLoading(true);
+    setEmailLogsError("");
+    try {
+      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/email-logs`);
+      setEmailLogs(Array.isArray(data.emails) ? data.emails : []);
+    } catch (error) {
+      logFrontendError("Could not load email delivery history", error);
+      setEmailLogsError(getFriendlyErrorMessage(error, "Email delivery history could not be loaded."));
+    } finally {
+      setEmailLogsLoading(false);
+    }
+  };
+
+  const sendManualEmail = async (event) => {
+    event.preventDefault();
+    if (!emailTargetUid || emailSending) return;
+    setEmailSending(true);
+    setEmailError("");
+    setEmailNotice("");
+    try {
+      const result = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/emails/send`, {
+        method: "POST",
+        body: JSON.stringify({
+          userId: emailTargetUid,
+          subject: emailSubject.trim(),
+          message: emailMessage.trim(),
+        }),
+      });
+      setEmailNotice(`Email sent to ${result.recipientEmail || users.find((user) => user.uid === emailTargetUid)?.email || "the selected user"}.`);
+      setEmailSubject("");
+      setEmailMessage("");
+      await loadEmailLogs();
+    } catch (error) {
+      logFrontendError("Could not send admin email", error);
+      setEmailError(getFriendlyErrorMessage(error, "The email could not be sent. Please try again."));
+    } finally {
+      setEmailSending(false);
     }
   };
 
@@ -416,6 +466,9 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const submittedAmount = paymentCurrency === "RWF"
     ? pendingPayment?.amountRwf ?? pendingPayment?.amountEntered
     : pendingPayment?.amountEntered ?? pendingPayment?.amountUsd;
+  const emailRecipients = users.filter((user) =>
+    typeof user.email === "string" && user.email.trim() && !user.deletionPending && !user.deleted
+  );
 
   return (
     <section className="admin-dashboard">
@@ -534,6 +587,12 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
           <button type="button" role="tab" aria-selected={activeToolsTab === "metrics"}
             aria-controls="admin-tool-metrics" className={`admin-tools-tab ${activeToolsTab === "metrics" ? "selected" : ""}`}
             onClick={() => setActiveToolsTab("metrics")}>Performance metrics</button>
+          <button type="button" role="tab" aria-selected={activeToolsTab === "emails"}
+            aria-controls="admin-tool-emails" className={`admin-tools-tab ${activeToolsTab === "emails" ? "selected" : ""}`}
+            onClick={() => {
+              setActiveToolsTab("emails");
+              loadEmailLogs();
+            }}>Email management</button>
         </div>
 
         {activeToolsTab === "payments" && (
@@ -550,6 +609,83 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
           <div id="admin-tool-metrics" role="tabpanel">
             <AdminPerformanceMetrics fbUser={fbUser} apiUrl={apiUrl} />
           </div>
+        )}
+        {activeToolsTab === "emails" && (
+          <section id="admin-tool-emails" role="tabpanel" className="panel admin-email-panel">
+            <div className="section-heading">
+              <div>
+                <h2>Email management</h2>
+                <p className="muted">Send a message to a registered account and review delivery history.</p>
+              </div>
+            </div>
+            <div className="admin-email-layout">
+              <form className="admin-email-form" onSubmit={sendManualEmail}>
+                {emailError && <div className="inline-error" role="alert">{emailError}</div>}
+                {emailNotice && <div className="inline-success" role="status">{emailNotice}</div>}
+                <label className="notes-field">
+                  Recipient
+                  <select required value={emailTargetUid} onChange={(event) => setEmailTargetUid(event.target.value)}>
+                    <option value="">Select a registered account</option>
+                    {emailRecipients.map((user) => (
+                      <option key={user.uid} value={user.uid}>
+                        {user.displayName || user.email} · {user.email}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!emailRecipients.length && (
+                  <p className="empty-state">No registered accounts with email addresses are available.</p>
+                )}
+                <label className="notes-field">
+                  Subject
+                  <input required maxLength={160} value={emailSubject}
+                    onChange={(event) => setEmailSubject(event.target.value)} />
+                </label>
+                <label className="notes-field">
+                  Message
+                  <textarea required maxLength={10000} rows={8} value={emailMessage}
+                    onChange={(event) => setEmailMessage(event.target.value)} />
+                </label>
+                <button className="button button-primary" type="submit"
+                  disabled={emailSending || !emailRecipients.length || !emailTargetUid || !emailSubject.trim() || !emailMessage.trim()}>
+                  {emailSending ? <><Loader2 className="icon spin" /> Sending email…</> : "Send email"}
+                </button>
+              </form>
+
+              <section className="admin-email-history" aria-labelledby="admin-email-history-title">
+                <div className="section-heading">
+                  <div>
+                    <h3 id="admin-email-history-title">Recent delivery activity</h3>
+                    <p className="muted">Latest 100 send attempts.</p>
+                  </div>
+                  <button type="button" className="icon-button" aria-label="Refresh email history"
+                    onClick={loadEmailLogs} disabled={emailLogsLoading}>
+                    {emailLogsLoading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
+                  </button>
+                </div>
+                {emailLogsError && <div className="inline-error" role="alert">{emailLogsError}</div>}
+                {emailLogsLoading && !emailLogs.length ? (
+                  <div className="loading-state"><Loader2 className="icon spin" /> Loading email history…</div>
+                ) : emailLogs.length ? (
+                  <div className="admin-email-log-list">
+                    {emailLogs.map((entry) => (
+                      <article className="admin-email-log" key={entry.id}>
+                        <div className="admin-email-log-heading">
+                          <strong>{entry.subject || "Email notification"}</strong>
+                          <span className={`admin-email-status ${entry.status}`}>{entry.status}</span>
+                        </div>
+                        <span>{entry.recipientEmail} · {formatDate(entry.sentAt || entry.attemptedAt)}</span>
+                        <small>{entry.workflow.replace(/_/g, " ")}</small>
+                        {entry.error && <small className="admin-email-log-error">{entry.error}</small>}
+                      </article>
+                    ))}
+                  </div>
+                ) : !emailLogsError ? (
+                  <p className="empty-state">No email activity recorded yet.</p>
+                ) : null}
+              </section>
+            </div>
+          </section>
         )}
 
       {activeToolsTab === "users" && (<section id="admin-tool-users" role="tabpanel" className="panel users-panel">

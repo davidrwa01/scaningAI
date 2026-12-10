@@ -1,0 +1,258 @@
+import {
+  automatedEmailIdempotencyKey,
+  registrationAdminEmail,
+  sendTransactionalEmail,
+  subscriptionActivatedEmail,
+  subscriptionReminderEmail,
+  welcomeEmail,
+} from "./emailService.js";
+
+const REMINDER_AFTER_MS = 6 * 60 * 60 * 1000;
+const REMINDER_SCAN_INTERVAL_MS = 15 * 60 * 1000;
+const USER_PAGE_SIZE = 100;
+const AUTH_CHECK_CONCURRENCY = 5;
+const MAX_NOTIFICATION_ATTEMPTS = 5;
+const MAX_ATTEMPTS_PER_RUN = 3;
+const SENDING_LEASE_MS = 2 * 60 * 1000;
+
+function getTimestamp(value) {
+  if (value && typeof value.toDate === "function") {
+    const timestamp = value.toDate().getTime();
+    return Number.isFinite(timestamp) ? timestamp : null;
+  }
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? timestamp : null;
+  }
+  return null;
+}
+
+export function isReminderEligible(user, now = Date.now()) {
+  if (
+    !user ||
+    user.role !== "user" ||
+    user.deletionPending ||
+    user.deleted ||
+    user.suspended ||
+    user.isSuspended ||
+    user.disabled ||
+    user.isDisabled ||
+    ["deleted", "suspended", "disabled"].includes(String(user.status || "").toLowerCase()) ||
+    user.manualAccess === true ||
+    user.pendingPaymentRequestId ||
+    user.billingStatus === "pending_verification" ||
+    typeof user.email !== "string" ||
+    !user.email.trim()
+  ) return false;
+
+  const registeredAt = getTimestamp(user.createdAt);
+  const expiry = getTimestamp(user.subscriptionExpiresAt);
+  if (registeredAt === null || now - registeredAt < REMINDER_AFTER_MS) return false;
+  if (expiry !== null && expiry > now) return false;
+
+  return true;
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
+  async function sendAutomated({ workflow, workflowKey, userId, to, mail, triggeredByUid = "" }) {
+    const idempotencyKey = automatedEmailIdempotencyKey(workflowKey);
+    const stateRef = db.collection("emailNotificationStates").doc(idempotencyKey);
+
+    for (let runAttempt = 0; runAttempt < MAX_ATTEMPTS_PER_RUN; runAttempt += 1) {
+      let claimedAttempt = null;
+      try {
+        claimedAttempt = await db.runTransaction(async (transaction) => {
+          const stateSnap = await transaction.get(stateRef);
+          const current = stateSnap.exists ? stateSnap.data() : {};
+          const attempts = Number(current.attempts) || 0;
+          const leaseExpiresAt = getTimestamp(current.leaseExpiresAt);
+          if (
+            current.status === "sent" ||
+            attempts >= MAX_NOTIFICATION_ATTEMPTS ||
+            (current.status === "sending" && leaseExpiresAt !== null && leaseExpiresAt > Date.now())
+          ) return null;
+
+          const now = Date.now();
+          const attempt = attempts + 1;
+          transaction.set(stateRef, {
+            workflow,
+            userId,
+            status: "sending",
+            attempts: attempt,
+            firstAttemptAt: current.firstAttemptAt || new Date(now).toISOString(),
+            lastAttemptAt: new Date(now).toISOString(),
+            leaseExpiresAt: new Date(now + SENDING_LEASE_MS).toISOString(),
+            error: "",
+          }, { merge: true });
+          return attempt;
+        });
+      } catch (claimError) {
+        console.error(`Could not claim ${workflow} email:`, claimError.code, claimError.message);
+        return;
+      }
+
+      if (claimedAttempt === null) return;
+      const delivery = await sendTransactionalEmail(db, {
+        ...mail,
+        to,
+        workflow,
+        userId,
+        triggeredByUid,
+        idempotencyKey,
+      });
+
+      try {
+        if (delivery.success) {
+          await stateRef.set({
+            status: "sent",
+            sentAt: new Date().toISOString(),
+            emailLogId: delivery.logId,
+            providerMessageId: delivery.providerMessageId || "",
+            error: "",
+          }, { merge: true });
+          return;
+        }
+        await stateRef.set({
+          status: "failed",
+          failedAt: new Date().toISOString(),
+          emailLogId: delivery.logId || "",
+          error: String(delivery.error || "Email delivery failed.").slice(0, 1000),
+        }, { merge: true });
+      } catch (stateError) {
+        console.error(`Could not update ${workflow} email state:`, stateError.code, stateError.message);
+        return;
+      }
+
+      if (claimedAttempt >= MAX_NOTIFICATION_ATTEMPTS || runAttempt + 1 >= MAX_ATTEMPTS_PER_RUN) return;
+      await wait(runAttempt === 0 ? 500 : 1500);
+    }
+  }
+
+  async function notifyNewRegistration(user) {
+    if (!user || user.role !== "user" || user.deletionPending || !user.email) return;
+    const displayName = user.displayName || user.email.split("@")[0] || "Trader";
+    const createdAt = user.createdAt || new Date().toISOString();
+    const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL?.trim() || "";
+
+    await Promise.all([
+      sendAutomated({
+        workflow: "registration_admin_notification",
+        workflowKey: `registration-admin:${user.uid}`,
+        userId: user.uid,
+        to: adminEmail,
+        mail: registrationAdminEmail({
+          displayName,
+          email: user.email,
+          createdAt,
+        }),
+      }),
+      sendAutomated({
+        workflow: "registration_welcome",
+        workflowKey: `registration-welcome:${user.uid}`,
+        userId: user.uid,
+        to: user.email,
+        mail: welcomeEmail({ displayName }),
+      }),
+    ]);
+  }
+
+  async function notifySubscriptionActivated(user, { paymentId } = {}) {
+    if (!user?.uid || !user.email || !paymentId) return;
+    const displayName = user.displayName || user.email.split("@")[0] || "Trader";
+    await sendAutomated({
+      workflow: "subscription_activated",
+      workflowKey: `subscription-activated:${user.uid}:${paymentId}`,
+      userId: user.uid,
+      to: user.email,
+      mail: subscriptionActivatedEmail({
+        displayName,
+        planName: user.activePlanName,
+        subscriptionExpiresAt: user.subscriptionExpiresAt,
+      }),
+    });
+  }
+
+  async function sendSixHourReminder(user) {
+    if (!isReminderEligible(user)) return;
+    if (hasActiveSubscription(user)) return;
+    try {
+      const authUser = await auth.getUser(user.uid);
+      if (authUser.disabled) return;
+    } catch (authError) {
+      if (authError.code !== "auth/user-not-found") {
+        console.error("Could not verify reminder recipient account:", authError.code, authError.message);
+      }
+      return;
+    }
+
+    const displayName = user.displayName || user.email.split("@")[0] || "Trader";
+    await sendAutomated({
+      workflow: "subscription_reminder_6h",
+      workflowKey: `subscription-reminder-6h:${user.uid}`,
+      userId: user.uid,
+      to: user.email,
+      mail: subscriptionReminderEmail({ displayName }),
+    });
+  }
+
+  async function runReminderCheck(now = Date.now()) {
+    const cutoff = new Date(now - REMINDER_AFTER_MS).toISOString();
+    let query = db.collection("users")
+      .where("createdAt", "<=", cutoff)
+      .orderBy("createdAt")
+      .limit(USER_PAGE_SIZE);
+    let snapshot;
+
+    do {
+      snapshot = await query.get();
+      const eligibleProfiles = snapshot.docs
+        .map((document) => ({ uid: document.id, ...document.data() }))
+        .filter((user) => isReminderEligible(user, now) && !hasActiveSubscription(user));
+
+      for (let index = 0; index < eligibleProfiles.length; index += AUTH_CHECK_CONCURRENCY) {
+        const batch = eligibleProfiles.slice(index, index + AUTH_CHECK_CONCURRENCY);
+        await Promise.all(batch.map((user) => sendSixHourReminder(user)));
+      }
+
+      if (snapshot.size < USER_PAGE_SIZE) break;
+      query = db.collection("users")
+        .where("createdAt", "<=", cutoff)
+        .orderBy("createdAt")
+        .startAfter(snapshot.docs[snapshot.docs.length - 1])
+        .limit(USER_PAGE_SIZE);
+    } while (!snapshot.empty);
+  }
+
+  function startReminderJob() {
+    let running = false;
+    const runSafely = async () => {
+      if (running) return;
+      running = true;
+      try {
+        await runReminderCheck();
+      } catch (error) {
+        console.error("Six-hour subscription reminder check failed:", error.code, error.message);
+      } finally {
+        running = false;
+      }
+    };
+
+    const timer = setInterval(() => { void runSafely(); }, REMINDER_SCAN_INTERVAL_MS);
+    timer.unref?.();
+    void runSafely();
+    return () => clearInterval(timer);
+  }
+
+  return {
+    notifyNewRegistration,
+    notifySubscriptionActivated,
+    runReminderCheck,
+    startReminderJob,
+  };
+}

@@ -1,0 +1,264 @@
+import { createHash } from "node:crypto";
+
+const RESEND_API_URL = "https://api.resend.com/emails";
+const EMAIL_SEND_TIMEOUT_MS = 12_000;
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+  })[character]);
+}
+
+function subscriptionUrl() {
+  const configuredUrl = process.env.APP_SUBSCRIPTION_URL?.trim() ||
+    "https://www.smartkora.site/subscription";
+  const parsedUrl = new URL(configuredUrl);
+  if (parsedUrl.protocol !== "https:") {
+    throw new Error("APP_SUBSCRIPTION_URL must use HTTPS.");
+  }
+  return parsedUrl.toString();
+}
+
+function emailLayout({ preheader, title, content, ctaLabel, ctaUrl }) {
+  const cta = ctaLabel && ctaUrl
+    ? `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:26px 0 8px"><tr><td bgcolor="#FACC15" style="border-radius:6px"><a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:13px 20px;color:#09090B;font-family:Arial,sans-serif;font-size:14px;font-weight:bold;text-decoration:none">${escapeHtml(ctaLabel)}</a></td></tr></table>`
+    : "";
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>
+<body style="margin:0;padding:0;background:#F4F4F5;color:#18181B;font-family:Arial,Helvetica,sans-serif">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(preheader)}</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#F4F4F5;padding:28px 12px">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background:#FFFFFF;border:1px solid #E4E4E7;border-radius:10px;overflow:hidden">
+        <tr><td style="padding:20px 24px;background:#09090B;color:#FFFFFF;font-size:14px;font-weight:bold;letter-spacing:1px">SMART-KORAFX</td></tr>
+        <tr><td style="height:4px;background:#FACC15;font-size:0;line-height:0">&nbsp;</td></tr>
+        <tr><td style="padding:28px 24px 12px">
+          <h1 style="margin:0 0 14px;color:#09090B;font-size:24px;line-height:1.25">${escapeHtml(title)}</h1>
+          ${content}
+          ${cta}
+        </td></tr>
+        <tr><td style="padding:16px 24px 22px;border-top:1px solid #E4E4E7;color:#71717A;font-size:11px;line-height:1.6">Smart-Korafx · AI-assisted chart intelligence<br>This is an account notification. Do not reply with passwords or payment credentials.</td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
+function formatEmailDate(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "Not available";
+  return `${new Intl.DateTimeFormat("en", {
+    dateStyle: "medium",
+    timeStyle: "long",
+    timeZone: "UTC",
+  }).format(date)} (UTC)`;
+}
+
+function detailRows(rows) {
+  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0;border-collapse:collapse">${rows.map(([label, value]) => `<tr><td style="width:34%;padding:10px 8px;border-bottom:1px solid #E4E4E7;color:#71717A;font-size:12px">${escapeHtml(label)}</td><td style="padding:10px 8px;border-bottom:1px solid #E4E4E7;color:#18181B;font-size:13px;overflow-wrap:anywhere">${escapeHtml(value)}</td></tr>`).join("")}</table>`;
+}
+
+export function registrationAdminEmail({ displayName, email, createdAt }) {
+  const registeredAt = formatEmailDate(createdAt);
+  const content = `<p style="margin:0;color:#52525B;font-size:14px;line-height:1.65">A new user account has been created.</p>${detailRows([
+    ["Full name", displayName || "Name not provided"],
+    ["Email", email],
+    ["Registered", registeredAt],
+  ])}`;
+  return {
+    subject: "New Smart-Korafx user registration",
+    html: emailLayout({ preheader: "A new user has registered.", title: "New registration", content }),
+    text: `A new user account has been created.\n\nFull name: ${displayName || "Name not provided"}\nEmail: ${email}\nRegistered: ${registeredAt}`,
+  };
+}
+
+export function welcomeEmail({ displayName }) {
+  const url = subscriptionUrl();
+  const name = displayName || "there";
+  const steps = [
+    "Log in to your Smart-Korafx account.",
+    "Open the Subscription / Pricing section.",
+    "Review the available subscription plans.",
+    "Select the plan that suits you.",
+    "Follow the payment instructions and submit your reference and receipt.",
+    "Access premium features after your subscription is activated.",
+  ];
+  const content = `<p style="margin:0;color:#52525B;font-size:14px;line-height:1.65">Hi ${escapeHtml(name)}, your account has been created. Follow these steps to activate your subscription:</p><ol style="padding-left:22px;color:#3F3F46;font-size:13px;line-height:1.8">${steps.map((step) => `<li style="padding:2px 0">${escapeHtml(step)}</li>`).join("")}</ol>`;
+  return {
+    subject: "Welcome to Smart-Korafx",
+    html: emailLayout({
+      preheader: "Your account is ready. Choose a subscription plan to get started.",
+      title: "Welcome to Smart-Korafx",
+      content,
+      ctaLabel: "View subscription plans",
+      ctaUrl: url,
+    }),
+    text: `Hi ${name},\n\nYour Smart-Korafx account has been created. To activate your subscription:\n${steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}\n\nView subscription plans: ${url}`,
+  };
+}
+
+export function subscriptionReminderEmail({ displayName }) {
+  const url = subscriptionUrl();
+  const name = displayName || "there";
+  const content = `<p style="margin:0;color:#52525B;font-size:14px;line-height:1.7">Hi ${escapeHtml(name)}, your Smart-Korafx account is ready, but there is no active subscription yet. Choose a plan and complete the payment steps to unlock premium scanning and history.</p>`;
+  return {
+    subject: "Choose a Smart-Korafx subscription plan",
+    html: emailLayout({
+      preheader: "Continue setup by choosing a subscription plan.",
+      title: "Ready to get started?",
+      content,
+      ctaLabel: "Choose a subscription plan",
+      ctaUrl: url,
+    }),
+    text: `Hi ${name},\n\nYour Smart-Korafx account is ready, but there is no active subscription yet. Log in, open Subscription / Pricing, choose a plan, then follow the payment instructions and submit your reference and receipt.\n\nChoose a subscription plan: ${url}`,
+  };
+}
+
+export function subscriptionActivatedEmail({ displayName, planName, subscriptionExpiresAt }) {
+  const expiry = subscriptionExpiresAt
+    ? formatEmailDate(subscriptionExpiresAt)
+    : "Not available";
+  const name = displayName || "there";
+  const plan = planName || "Your subscription";
+  const content = `<p style="margin:0;color:#52525B;font-size:14px;line-height:1.7">Hi ${escapeHtml(name)}, your payment has been approved and your Smart-Korafx subscription is active.</p>${detailRows([
+    ["Plan", plan],
+    ["Access until", expiry],
+  ])}`;
+  return {
+    subject: "Your Smart-Korafx subscription is active",
+    html: emailLayout({ preheader: "Your payment was approved and subscription activated.", title: "Subscription activated", content }),
+    text: `Hi ${name},\n\nYour payment has been approved and your Smart-Korafx subscription is active.\n\nPlan: ${plan}\nAccess until: ${expiry}`,
+  };
+}
+
+export function customAdminEmail({ subject, message }) {
+  const paragraphs = message.split(/\r?\n/).map((line) =>
+    line ? `<p style="margin:0 0 12px;color:#3F3F46;font-size:14px;line-height:1.7">${escapeHtml(line)}</p>` : "<br>"
+  ).join("");
+  return {
+    subject,
+    html: emailLayout({
+      preheader: subject,
+      title: "A message from Smart-Korafx",
+      content: paragraphs,
+    }),
+    text: message,
+  };
+}
+
+export function automatedEmailIdempotencyKey(workflowKey) {
+  const digest = createHash("sha256").update(workflowKey).digest("hex");
+  return `smartkorafx-${digest}`;
+}
+
+export async function sendTransactionalEmail(db, {
+  to,
+  subject,
+  html,
+  text,
+  workflow,
+  userId = "",
+  triggeredByUid = "",
+  idempotencyKey = "",
+}) {
+  const logRef = db.collection("emailLogs").doc();
+  const attemptedAt = new Date().toISOString();
+  const logEntry = {
+    workflow,
+    userId,
+    triggeredByUid,
+    recipientEmail: to,
+    subject,
+    text,
+    status: "sending",
+    attemptedAt,
+    createdAt: attemptedAt,
+  };
+
+  try {
+    await logRef.create(logEntry);
+  } catch (logError) {
+    console.error("Could not create email delivery log:", logError.code, logError.message);
+    return { success: false, error: "Email delivery could not be logged." };
+  }
+
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const from = process.env.EMAIL_FROM?.trim();
+  if (!apiKey || !from) {
+    const error = new Error("Email delivery is not configured. Set RESEND_API_KEY and EMAIL_FROM.");
+    await markEmailFailed(logRef, error);
+    return { success: false, logId: logRef.id, error: error.message };
+  }
+  if (typeof to !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to.trim())) {
+    const error = new Error("A valid recipient email address is required.");
+    await markEmailFailed(logRef, error);
+    return { success: false, logId: logRef.id, error: error.message };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), EMAIL_SEND_TIMEOUT_MS);
+  try {
+    const headers = {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    };
+    if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+
+    const response = await fetch(RESEND_API_URL, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({ from, to: [to], subject, html, text }),
+    });
+    const responseText = await response.text();
+    let responseData = {};
+    try {
+      responseData = responseText ? JSON.parse(responseText) : {};
+    } catch (parseError) {
+      if (response.ok) throw new Error("The email provider returned an unreadable response.");
+    }
+    if (!response.ok) {
+      throw new Error(responseData.message || responseData.error || `Email provider request failed (${response.status}).`);
+    }
+
+    const sentAt = new Date().toISOString();
+    await logRef.update({
+      status: "sent",
+      sentAt,
+      providerMessageId: responseData.id || "",
+      error: "",
+    });
+    return { success: true, logId: logRef.id, providerMessageId: responseData.id || "" };
+  } catch (error) {
+    await markEmailFailed(logRef, error);
+    return {
+      success: false,
+      logId: logRef.id,
+      error: error.name === "AbortError" ? "Email provider request timed out." : error.message,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function markEmailFailed(logRef, error) {
+  const message = error.name === "AbortError"
+    ? "Email provider request timed out."
+    : String(error.message || "Email delivery failed.").slice(0, 1000);
+  try {
+    await logRef.update({
+      status: "failed",
+      failedAt: new Date().toISOString(),
+      error: message,
+    });
+  } catch (logError) {
+    console.error("Could not update failed email log:", logError.code, logError.message);
+  }
+  console.error("Email delivery failed:", message);
+}
