@@ -1,7 +1,26 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { Resend } from "resend";
 
 const RESEND_API_URL = "https://api.resend.com/emails";
 const EMAIL_SEND_TIMEOUT_MS = 12_000;
+let resendBatchQueue = Promise.resolve();
+let lastResendBatchStartedAt = 0;
+
+async function sendResendBatch(resend, messages) {
+  const previousRequest = resendBatchQueue;
+  let releaseRequest;
+  resendBatchQueue = new Promise((resolve) => { releaseRequest = resolve; });
+  await previousRequest;
+
+  try {
+    const waitMs = 110 - (Date.now() - lastResendBatchStartedAt);
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    lastResendBatchStartedAt = Date.now();
+    return await resend.batch.send(messages, { batchValidation: "permissive" });
+  } finally {
+    releaseRequest();
+  }
+}
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -245,6 +264,138 @@ export async function sendTransactionalEmail(db, {
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function sendAdminEmailBatch(db, {
+  recipients,
+  subject,
+  html,
+  text,
+  triggeredByUid = "",
+  resendClient = null,
+}) {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const from = process.env.EMAIL_FROM?.trim();
+  const resend = resendClient || (apiKey && from ? new Resend(apiKey) : null);
+  let sent = 0;
+  let failed = 0;
+  const campaignId = randomUUID();
+
+  for (let offset = 0; offset < recipients.length; offset += 100) {
+    const batch = recipients.slice(offset, offset + 100);
+    const attemptedAt = new Date().toISOString();
+    const logs = batch.map((recipient) => {
+      const logRef = db.collection("emailLogs").doc();
+      return {
+        recipient,
+        logRef,
+        entry: {
+          workflow: "admin_campaign",
+          campaignId,
+          userId: recipient.uid,
+          triggeredByUid,
+          recipientEmail: recipient.email,
+          subject,
+          text,
+          status: "sending",
+          attemptedAt,
+          createdAt: attemptedAt,
+        },
+      };
+    });
+
+    const logBatch = db.batch();
+    for (const { logRef, entry } of logs) logBatch.create(logRef, entry);
+    await logBatch.commit();
+
+    if (!resend) {
+      const error = "Email delivery is not configured. Set RESEND_API_KEY and EMAIL_FROM.";
+      await Promise.all(logs.map(({ logRef }) => logRef.update({
+        status: "failed",
+        failedAt: new Date().toISOString(),
+        error,
+      })));
+      failed += batch.length;
+      continue;
+    }
+
+    let response;
+    try {
+      response = await sendResendBatch(
+        resend,
+        batch.map((recipient) => ({
+          from,
+          to: recipient.email,
+          subject,
+          html,
+          text,
+        })),
+      );
+    } catch (error) {
+      response = { error };
+    }
+
+    if (response.error) {
+      const error = String(response.error.message || "Email provider batch request failed.").slice(0, 1000);
+      await Promise.all(logs.map(({ logRef }) => logRef.update({
+        status: "failed",
+        failedAt: new Date().toISOString(),
+        error,
+      })));
+      failed += batch.length;
+      continue;
+    }
+
+    const responseData = response.data;
+    if (!responseData || !Array.isArray(responseData.data)) {
+      const error = "Email provider returned an unreadable batch response.";
+      await Promise.all(logs.map(({ logRef }) => logRef.update({
+        status: "failed",
+        failedAt: new Date().toISOString(),
+        error,
+      })));
+      failed += batch.length;
+      continue;
+    }
+
+    const batchErrors = new Map(
+      (Array.isArray(responseData.errors) ? responseData.errors : [])
+        .map((item) => [item.index, item.message])
+    );
+    let resultIndex = 0;
+    const updates = logs.map(({ logRef }, index) => {
+      const itemError = batchErrors.get(index);
+      if (batchErrors.has(index)) {
+        failed += 1;
+        return logRef.update({
+          status: "failed",
+          failedAt: new Date().toISOString(),
+          error: String(itemError || "Email provider rejected this recipient.").slice(0, 1000),
+        });
+      }
+
+      const result = responseData.data[resultIndex++];
+      if (!result?.id) {
+        failed += 1;
+        return logRef.update({
+          status: "failed",
+          failedAt: new Date().toISOString(),
+          error: "Email provider returned no result for this recipient.",
+        });
+      }
+
+      sent += 1;
+      return logRef.update({
+        status: "sent",
+        sentAt: new Date().toISOString(),
+        providerMessageId: result.id,
+        error: "",
+      });
+    });
+    await Promise.all(updates);
+  }
+
+  return { sent, failed, campaignId };
 }
 
 async function markEmailFailed(logRef, error) {

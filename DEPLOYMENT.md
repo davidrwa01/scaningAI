@@ -21,7 +21,7 @@ Set these in the Render service environment. Render supplies `PORT`; do not hard
 | `NODE_ENV` | Yes on Render | Set to `production` so the backend requires a configured CORS allowlist. |
 | `CORS_ORIGINS` | Yes in production | Comma-separated exact browser origins, with no trailing slash. Include the Firebase Hosting domain and any custom domain. |
 | `ADMIN_EMAIL` | Optional | Promotes this Firebase-authenticated email to the initial admin profile. Otherwise grant admin role through the existing trusted admin process. |
-| `RESEND_API_KEY` | Required for email delivery | Resend transactional email API key. Keep it only in the backend environment. |
+| `RESEND_API_KEY` | Required for email delivery | Resend API key. Keep it only in the backend environment. |
 | `EMAIL_FROM` | Required for email delivery | Verified Resend sender, for example `Smart-Korafx <notifications@your-domain.example>`. |
 | `ADMIN_NOTIFICATION_EMAIL` | Required for registration alerts | Destination for new-user registration notifications. |
 | `APP_SUBSCRIPTION_URL` | Optional | HTTPS subscription page linked from emails; defaults to `https://www.smartkora.site/subscription`. |
@@ -34,7 +34,9 @@ Set these in the Render service environment. Render supplies `PORT`; do not hard
 
 `FIREBASE_STORAGE_BUCKET` is **not required or read**. Payment proof images are compressed in the browser and stored as Base64 in Firestore `paymentRequests` documents; no Cloud Storage bucket or Blaze plan is needed. `ADMIN_PASSCODE` is not read by the current backend and must not be used as an access-control mechanism.
 
-Email delivery uses the Resend API from the backend only. Registration notification errors are logged without affecting profile creation, and subscription activation mail is queued only after the existing approval transaction commits. The backend checks for six-hour reminders every 15 minutes. Delivery attempts are recorded in the Firestore `emailLogs` collection; per-workflow idempotency and reminder timestamps/statuses are recorded in `emailNotificationStates`. Reminder candidates must be regular user accounts with an email, must have no active/pending subscription, must not be deletion-pending/suspended/disabled, and must still exist in Firebase Authentication. The registration messages are triggered when the backend first creates the Firestore profile for a successfully authenticated Firebase user.
+Email delivery uses the Resend API from the backend. Registration notification errors are logged without affecting profile creation, subscription activation mail is queued only after the existing approval transaction commits, and the backend checks for six-hour reminders every 15 minutes. Reminder candidates must be regular user accounts with an email, must have no active/pending subscription, must not be deletion-pending/suspended/disabled, and must still exist in Firebase Authentication. Registration messages are triggered when the backend first creates the Firestore profile for a successfully authenticated Firebase user. These automated notifications and reminders remain enabled.
+
+Admin Tools → Email management also supports manual messages to one registered account or all non-deleted user accounts without an active subscription and with a valid email address. Bulk sends use individualized messages in batches of up to 100. Each recipient's manual result is stored in Firestore `emailLogs`; the dashboard shows all results for the latest bulk campaign and the latest 100 entries for general activity.
 
 ### Firebase Hosting / Capacitor frontend build
 
@@ -87,8 +89,8 @@ Use staging accounts and test payment references; do not send real funds for UI 
 8. **Landing Page metrics:** Save metrics in Admin Tools and confirm the Landing Page updates (including another open tab); clear them and verify all publishable cards return to “Not published”. The win rate requires a sample size and method note.
 9. **Firestore rules:** Verify direct client SDK reads/writes are denied while the app's authenticated backend operations continue to work.
 10. **Capacitor:** Install a staging Android build and verify sign-in, API calls, and payment instructions. Build/test iOS on a macOS/Xcode runner.
-11. **Email notifications:** Configure a verified Resend sender, register a staging account, verify the admin alert and welcome message, inspect Admin Tools → Email management, and confirm the six-hour reminder is sent at most once to an eligible account.
+11. **Email delivery:** Configure a verified Resend sender, verify registration and subscription-activation notifications and the six-hour reminder, then test manual delivery to one staging account and a confirmed unsubscribed audience. Verify the audience count, final sent/failed totals, and individual results in Recent Delivery Activity.
 
 ## Verification notes
 
-The project currently defines a production frontend build script but no lint or automated test script. Validate with `npm run build` in `frontend` and `node --check server.js` in `backend`; run the staging smoke tests above for Firebase/Render behavior. Do not treat a successful static build as proof that production credentials, Firestore rules, or payment flows work.
+Validate with `npm run build` in `frontend`, `node --check server.js` in `backend`, and `node --test emailNotifications.test.js emailService.test.js` in `backend`; run the staging smoke tests above for Firebase/Render behavior. Do not treat a successful static build as proof that production credentials, Firestore rules, or payment flows work.

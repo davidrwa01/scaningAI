@@ -5,7 +5,7 @@ import admin from "firebase-admin";
 import { GoogleGenAI, Type } from "@google/genai";
 import { Agent, setGlobalDispatcher } from "undici";
 import { auth, db } from "./firebaseAdmin.js";
-import { customAdminEmail, sendTransactionalEmail } from "./emailService.js";
+import { customAdminEmail, sendAdminEmailBatch, sendTransactionalEmail } from "./emailService.js";
 import { createEmailNotifications } from "./emailNotifications.js";
 
 // Prevent premature UND_ERR_HEADERS_TIMEOUT during vision + structured JSON generation
@@ -564,6 +564,26 @@ function hasActiveSubscription(userProfile, now = Date.now()) {
   if (userProfile.manualAccess === true) return true;
   const expiry = getExpiryTimestamp(userProfile.subscriptionExpiresAt);
   return expiry !== null && expiry > now;
+}
+
+function isValidEmailAddress(email) {
+  return typeof email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+async function getNoSubscriptionEmailRecipients(now = Date.now()) {
+  const snapshot = await db.collection("users").get();
+  return snapshot.docs.flatMap((document) => {
+    const user = document.data();
+    const email = typeof user.email === "string" ? user.email.trim() : "";
+    if (
+      user.role !== "user" ||
+      user.deletionPending ||
+      user.deleted ||
+      hasActiveSubscription(user, now) ||
+      !isValidEmailAddress(email)
+    ) return [];
+    return [{ uid: document.id, email }];
+  });
 }
 
 function getSubscriptionStatus(userProfile, now = Date.now()) {
@@ -1780,14 +1800,18 @@ app.post("/api/admin/payments/:paymentId/review", verifyUser, requireAdmin, asyn
 });
 
 // Admin email delivery history and direct user messages
-app.get("/api/admin/email-logs", verifyUser, requireAdmin, async (_req, res) => {
+app.get("/api/admin/email-logs", verifyUser, requireAdmin, async (req, res) => {
   try {
-    const snapshot = await db.collection("emailLogs").orderBy("createdAt", "desc").limit(100).get();
+    const campaignId = typeof req.query.campaignId === "string" ? req.query.campaignId.trim() : "";
+    const snapshot = campaignId
+      ? await db.collection("emailLogs").where("campaignId", "==", campaignId).get()
+      : await db.collection("emailLogs").orderBy("createdAt", "desc").limit(100).get();
     const emails = snapshot.docs.map((document) => {
       const email = document.data();
       return {
         id: document.id,
         workflow: email.workflow || "unknown",
+        campaignId: email.campaignId || "",
         userId: email.userId || "",
         recipientEmail: email.recipientEmail || "",
         subject: email.subject || "",
@@ -1799,6 +1823,9 @@ app.get("/api/admin/email-logs", verifyUser, requireAdmin, async (_req, res) => 
         triggeredByUid: email.triggeredByUid || "",
       };
     });
+    if (campaignId) {
+      emails.sort((left, right) => String(right.attemptedAt).localeCompare(String(left.attemptedAt)));
+    }
     res.json({ emails });
   } catch (error) {
     console.error("Could not load email delivery history:", error.code, error.message);
@@ -1806,12 +1833,36 @@ app.get("/api/admin/email-logs", verifyUser, requireAdmin, async (_req, res) => 
   }
 });
 
+app.get("/api/admin/emails/no-subscription/count", verifyUser, requireAdmin, async (_req, res) => {
+  try {
+    const recipients = await getNoSubscriptionEmailRecipients();
+    res.json({ count: recipients.length });
+  } catch (error) {
+    console.error("Could not count unsubscribed email recipients:", error.code, error.message);
+    res.status(500).json({ error: "The unsubscribed recipient count could not be loaded." });
+  }
+});
+
 app.post("/api/admin/emails/send", verifyUser, requireAdmin, async (req, res) => {
+  const requestedAudience = typeof req.body?.audience === "string" ? req.body.audience : "single_user";
   const uid = typeof req.body?.userId === "string" ? req.body.userId.trim() : "";
   const subject = typeof req.body?.subject === "string" ? req.body.subject.trim() : "";
   const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
-  if (!uid || uid.length > 128 || /[\/\u0000-\u001f]/.test(uid)) {
+  const expectedRecipientCount = req.body?.expectedRecipientCount;
+  if (!["single_user", "no_subscription"].includes(requestedAudience)) {
+    return res.status(400).json({ error: "Choose a valid email audience." });
+  }
+  if (
+    requestedAudience === "single_user" &&
+    (!uid || uid.length > 128 || /[\/\u0000-\u001f]/.test(uid))
+  ) {
     return res.status(400).json({ error: "Choose a valid registered user." });
+  }
+  if (
+    requestedAudience === "no_subscription" &&
+    (!Number.isInteger(expectedRecipientCount) || expectedRecipientCount < 0)
+  ) {
+    return res.status(400).json({ error: "Refresh the recipient count before sending." });
   }
   if (!subject || subject.length > 160 || /[\r\n]/.test(subject)) {
     return res.status(400).json({ error: "Enter an email subject of 1–160 characters on one line." });
@@ -1821,6 +1872,29 @@ app.post("/api/admin/emails/send", verifyUser, requireAdmin, async (req, res) =>
   }
 
   try {
+    if (requestedAudience === "no_subscription") {
+      const recipients = await getNoSubscriptionEmailRecipients();
+      if (recipients.length !== expectedRecipientCount) {
+        return res.status(409).json({
+          error: "The unsubscribed recipient count changed. Review the updated count before sending.",
+          count: recipients.length,
+        });
+      }
+      const delivery = await sendAdminEmailBatch(db, {
+        recipients,
+        ...customAdminEmail({ subject, message }),
+        triggeredByUid: req.userProfile.uid,
+      });
+      return res.json({
+        success: true,
+        audience: requestedAudience,
+        campaignId: delivery.campaignId,
+        total: recipients.length,
+        sent: delivery.sent,
+        failed: delivery.failed,
+      });
+    }
+
     const userRef = db.collection("users").doc(uid);
     const userSnap = await userRef.get();
     if (!userSnap.exists) return res.status(404).json({ error: "User not found." });

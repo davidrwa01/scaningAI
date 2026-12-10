@@ -104,13 +104,18 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [pendingReviewReason, setPendingReviewReason] = useState("");
   const [proofZoom, setProofZoom] = useState(1);
   const pendingReviewRequestId = useRef(0);
+  const [emailAudience, setEmailAudience] = useState("single_user");
   const [emailTargetUid, setEmailTargetUid] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
   const [emailMessage, setEmailMessage] = useState("");
   const [emailSending, setEmailSending] = useState(false);
   const [emailError, setEmailError] = useState("");
   const [emailNotice, setEmailNotice] = useState("");
+  const [unsubscribedCount, setUnsubscribedCount] = useState(null);
+  const [unsubscribedCountLoading, setUnsubscribedCountLoading] = useState(false);
+  const [unsubscribedCountError, setUnsubscribedCountError] = useState("");
   const [emailLogs, setEmailLogs] = useState([]);
+  const [emailLogCampaignId, setEmailLogCampaignId] = useState("");
   const [emailLogsLoading, setEmailLogsLoading] = useState(false);
   const [emailLogsError, setEmailLogsError] = useState("");
 
@@ -240,11 +245,12 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     }
   };
 
-  const loadEmailLogs = async () => {
+  const loadEmailLogs = async (campaignId = emailLogCampaignId) => {
     setEmailLogsLoading(true);
     setEmailLogsError("");
     try {
-      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/email-logs`);
+      const campaignQuery = campaignId ? `?campaignId=${encodeURIComponent(campaignId)}` : "";
+      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/email-logs${campaignQuery}`);
       setEmailLogs(Array.isArray(data.emails) ? data.emails : []);
     } catch (error) {
       logFrontendError("Could not load email delivery history", error);
@@ -254,9 +260,33 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     }
   };
 
+  const loadUnsubscribedCount = async () => {
+    setUnsubscribedCountLoading(true);
+    setUnsubscribedCount(null);
+    setUnsubscribedCountError("");
+    try {
+      const data = await authenticatedFetch(
+        fbUser,
+        `${apiUrl}/api/admin/emails/no-subscription/count`
+      );
+      setUnsubscribedCount(Number.isInteger(data.count) ? data.count : 0);
+    } catch (error) {
+      logFrontendError("Could not count unsubscribed email recipients", error);
+      setUnsubscribedCountError(
+        getFriendlyErrorMessage(error, "The unsubscribed recipient count could not be loaded.")
+      );
+    } finally {
+      setUnsubscribedCountLoading(false);
+    }
+  };
+
   const sendManualEmail = async (event) => {
     event.preventDefault();
-    if (!emailTargetUid || emailSending) return;
+    if (
+      emailSending ||
+      (emailAudience === "single_user" && !emailTargetUid) ||
+      (emailAudience === "no_subscription" && (!unsubscribedCount || unsubscribedCountLoading))
+    ) return;
     setEmailSending(true);
     setEmailError("");
     setEmailNotice("");
@@ -264,18 +294,31 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       const result = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/emails/send`, {
         method: "POST",
         body: JSON.stringify({
-          userId: emailTargetUid,
+          audience: emailAudience,
+          ...(emailAudience === "single_user" ? { userId: emailTargetUid } : {}),
+          ...(emailAudience === "no_subscription" ? { expectedRecipientCount: unsubscribedCount } : {}),
           subject: emailSubject.trim(),
           message: emailMessage.trim(),
         }),
       });
-      setEmailNotice(`Email sent to ${result.recipientEmail || users.find((user) => user.uid === emailTargetUid)?.email || "the selected user"}.`);
+      if (emailAudience === "no_subscription") {
+        const summary = `Bulk email finished: ${result.sent} sent, ${result.failed} failed.`;
+        if (result.failed) setEmailError(summary);
+        else setEmailNotice(summary);
+        setEmailLogCampaignId(result.campaignId || "");
+        await loadEmailLogs(result.campaignId || "");
+        await loadUnsubscribedCount();
+      } else {
+        setEmailNotice(`Email sent to ${result.recipientEmail || users.find((user) => user.uid === emailTargetUid)?.email || "the selected user"}.`);
+        setEmailLogCampaignId("");
+        await loadEmailLogs("");
+      }
       setEmailSubject("");
       setEmailMessage("");
-      await loadEmailLogs();
     } catch (error) {
       logFrontendError("Could not send admin email", error);
       setEmailError(getFriendlyErrorMessage(error, "The email could not be sent. Please try again."));
+      if (emailAudience === "no_subscription") await loadUnsubscribedCount();
     } finally {
       setEmailSending(false);
     }
@@ -615,7 +658,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
             <div className="section-heading">
               <div>
                 <h2>Email management</h2>
-                <p className="muted">Send a message to a registered account and review delivery history.</p>
+                <p className="muted">Send a message to one account or all users without an active subscription.</p>
               </div>
             </div>
             <div className="admin-email-layout">
@@ -623,18 +666,41 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                 {emailError && <div className="inline-error" role="alert">{emailError}</div>}
                 {emailNotice && <div className="inline-success" role="status">{emailNotice}</div>}
                 <label className="notes-field">
-                  Recipient
-                  <select required value={emailTargetUid} onChange={(event) => setEmailTargetUid(event.target.value)}>
-                    <option value="">Select a registered account</option>
-                    {emailRecipients.map((user) => (
-                      <option key={user.uid} value={user.uid}>
-                        {user.displayName || user.email} · {user.email}
-                      </option>
-                    ))}
+                  Audience
+                  <select value={emailAudience} onChange={(event) => {
+                    const audience = event.target.value;
+                    setEmailAudience(audience);
+                    if (audience === "no_subscription") void loadUnsubscribedCount();
+                  }}>
+                    <option value="single_user">Single user</option>
+                    <option value="no_subscription">All users without subscription</option>
                   </select>
                 </label>
-                {!emailRecipients.length && (
-                  <p className="empty-state">No registered accounts with email addresses are available.</p>
+                {emailAudience === "single_user" ? (
+                  <>
+                    <label className="notes-field">
+                      Recipient
+                      <select required value={emailTargetUid} onChange={(event) => setEmailTargetUid(event.target.value)}>
+                        <option value="">Select a registered account</option>
+                        {emailRecipients.map((user) => (
+                          <option key={user.uid} value={user.uid}>
+                            {user.displayName || user.email} · {user.email}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {!emailRecipients.length && (
+                      <p className="empty-state">No registered accounts with email addresses are available.</p>
+                    )}
+                  </>
+                ) : (
+                  unsubscribedCountError
+                    ? <div className="inline-error" role="alert">{unsubscribedCountError}</div>
+                    : <div className="inline-success" role="status">
+                      {unsubscribedCountLoading
+                        ? "Counting eligible users…"
+                        : `${unsubscribedCount ?? 0} users without an active subscription and with a valid email address will receive this email.`}
+                    </div>
                 )}
                 <label className="notes-field">
                   Subject
@@ -647,8 +713,23 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                     onChange={(event) => setEmailMessage(event.target.value)} />
                 </label>
                 <button className="button button-primary" type="submit"
-                  disabled={emailSending || !emailRecipients.length || !emailTargetUid || !emailSubject.trim() || !emailMessage.trim()}>
-                  {emailSending ? <><Loader2 className="icon spin" /> Sending email…</> : "Send email"}
+                  disabled={
+                    emailSending ||
+                    !emailSubject.trim() ||
+                    !emailMessage.trim() ||
+                    (emailAudience === "single_user" && (!emailRecipients.length || !emailTargetUid)) ||
+                    (emailAudience === "no_subscription" && (
+                      unsubscribedCountLoading ||
+                      unsubscribedCountError ||
+                      unsubscribedCount === null ||
+                      unsubscribedCount === 0
+                    ))
+                  }>
+                  {emailSending
+                    ? <><Loader2 className="icon spin" /> Sending email…</>
+                    : emailAudience === "no_subscription"
+                      ? `Send to ${unsubscribedCount ?? 0} unsubscribed users`
+                      : "Send email"}
                 </button>
               </form>
 
@@ -656,10 +737,12 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                 <div className="section-heading">
                   <div>
                     <h3 id="admin-email-history-title">Recent delivery activity</h3>
-                    <p className="muted">Latest 100 send attempts.</p>
+                    <p className="muted">
+                      {emailLogCampaignId ? "All delivery results for the latest bulk email." : "Latest 100 send attempts."}
+                    </p>
                   </div>
                   <button type="button" className="icon-button" aria-label="Refresh email history"
-                    onClick={loadEmailLogs} disabled={emailLogsLoading}>
+                    onClick={() => loadEmailLogs()} disabled={emailLogsLoading}>
                     {emailLogsLoading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
                   </button>
                 </div>
