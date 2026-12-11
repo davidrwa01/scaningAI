@@ -16,7 +16,7 @@ const MAX_ATTEMPTS_PER_RUN = 3;
 const SENDING_LEASE_MS = 2 * 60 * 1000;
 
 export const DEFAULT_EMAIL_SETTINGS = Object.freeze({
-  sendWelcomeEmail: true,
+  sendWelcomeEmail: false,
   sendAdminRegAlert: false,
   sendFollowup6h: false,
 });
