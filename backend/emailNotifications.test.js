@@ -113,6 +113,11 @@ test("concurrent registration observations send each automated email only once",
 
   try {
     const db = createFakeFirestore();
+    await db.collection("settings").doc("emailConfig").set({
+      sendWelcomeEmail: true,
+      sendAdminRegAlert: true,
+      sendFollowup6h: false,
+    });
     const notifications = createEmailNotifications({
       db,
       auth: { getUser: async () => ({ disabled: false }) },
@@ -141,4 +146,62 @@ test("concurrent registration observations send each automated email only once",
       else process.env[key] = value;
     }
   }
+});
+
+test("missing email settings use safe defaults and disabled registration workflows do not send", async () => {
+  const db = createFakeFirestore();
+  const oldEnvironment = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM,
+  };
+  const originalFetch = globalThis.fetch;
+  let sendCount = 0;
+  process.env.RESEND_API_KEY = "test-key";
+  process.env.EMAIL_FROM = "Smart-Korafx <test@example.com>";
+  globalThis.fetch = async (_url, options) => {
+    sendCount += 1;
+    assert.deepEqual(options.body && JSON.parse(options.body).to, ["trader@example.com"]);
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ id: "welcome-message" }),
+    };
+  };
+
+  try {
+    const notifications = createEmailNotifications({
+      db,
+      auth: { getUser: async () => ({ disabled: false }) },
+      hasActiveSubscription: () => false,
+    });
+    await notifications.notifyNewRegistration({
+      uid: "user-2",
+      email: "trader@example.com",
+      role: "user",
+    });
+
+    assert.equal(sendCount, 1);
+    assert.equal(db.records.get("emailNotificationStates").size, 1);
+    const state = [...db.records.get("emailNotificationStates").values()][0];
+    assert.equal(state.workflow, "registration_welcome");
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of Object.entries(oldEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("disabled six-hour automation exits before loading users", async () => {
+  const db = createFakeFirestore();
+  const notifications = createEmailNotifications({
+    db,
+    auth: { getUser: async () => ({ disabled: false }) },
+    hasActiveSubscription: () => false,
+  });
+
+  await notifications.runReminderCheck();
+
+  assert.equal(db.records.has("users"), false);
 });

@@ -9,7 +9,7 @@ import {
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 
 const paymentFilters = ["all", "pending", "approved", "rejected"];
-
+ 
 function formatDate(value) {
   if (!value) return "Not available";
   const date = new Date(value);

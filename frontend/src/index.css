@@ -738,6 +738,22 @@ a { color: inherit; }
 .admin-performance-wide { grid-column: 1 / -1; }
 .admin-performance-disclosure { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.5; }
 .admin-email-panel { padding: 17px; }
+.email-automation-card { margin-top: 15px; border: 1px solid var(--border); border-radius: 8px; padding: 13px; background: var(--surface-subtle); }
+.email-automation-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.email-automation-heading h3 { margin: 0; font-size: 12px; }
+.email-automation-heading p { margin: 4px 0 0; font-size: 9px; }
+.email-automation-status { color: var(--muted); font-size: 9px; }
+.email-automation-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.email-automation-option { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--border); border-radius: 6px; padding: 9px; background: var(--surface); cursor: pointer; }
+.email-automation-option > span { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.email-automation-option strong { font-size: 9px; }
+.email-automation-option small { color: var(--muted); font-size: 8px; }
+.email-automation-option input { appearance: none; position: relative; width: 30px; height: 17px; flex: 0 0 auto; margin: 0; border-radius: 999px; background: var(--border); cursor: pointer; transition: background-color 140ms ease; }
+.email-automation-option input::before { position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--surface); content: ""; transition: transform 140ms ease; }
+.email-automation-option input:checked { background: var(--accent); }
+.email-automation-option input:checked::before { transform: translateX(13px); }
+.email-automation-option input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.email-automation-option input:disabled { cursor: wait; }
 .admin-email-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 18px; margin-top: 15px; }
 .admin-email-form { display: flex; flex-direction: column; gap: 12px; }
 .admin-email-form .notes-field { font-size: 10px; }
@@ -836,6 +852,7 @@ a { color: inherit; }
   .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .admin-payment-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-email-layout { grid-template-columns: minmax(0, 1fr); }
+  .email-automation-options { grid-template-columns: minmax(0, 1fr); }
   .scanner-grid { grid-template-columns: 1fr; }
   .dashboard-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-content-grid { grid-template-columns: 1fr; }

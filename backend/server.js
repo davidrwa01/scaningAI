@@ -6,7 +6,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { Agent, setGlobalDispatcher } from "undici";
 import { auth, db } from "./firebaseAdmin.js";
 import { customAdminEmail, sendAdminEmailBatch, sendTransactionalEmail } from "./emailService.js";
-import { createEmailNotifications } from "./emailNotifications.js";
+import { createEmailNotifications, DEFAULT_EMAIL_SETTINGS, getEmailSettings } from "./emailNotifications.js";
 
 // Prevent premature UND_ERR_HEADERS_TIMEOUT during vision + structured JSON generation
 setGlobalDispatcher(
@@ -819,6 +819,8 @@ async function verifyUser(req, res, next) {
         decoded.email.toLowerCase() === process.env.ADMIN_EMAIL.trim().toLowerCase()
     );
 
+    let profile;
+    let created = false;
     if (!snap.exists) {
       const newProfile = {
         uid: decoded.uid,
@@ -830,13 +832,25 @@ async function verifyUser(req, res, next) {
         scanCount: 0,
         createdAt: new Date().toISOString(),
       };
-      await userRef.set(newProfile);
-      req.userProfile = newProfile;
-      void emailNotifications.notifyNewRegistration(newProfile).catch((notificationError) => {
+      const creation = await db.runTransaction(async (transaction) => {
+        const latestSnapshot = await transaction.get(userRef);
+        if (latestSnapshot.exists) {
+          return { profile: latestSnapshot.data(), created: false };
+        }
+        transaction.create(userRef, newProfile);
+        return { profile: newProfile, created: true };
+      });
+      profile = creation.profile;
+      created = creation.created;
+    } else {
+      profile = snap.data();
+    }
+
+    if (created) {
+      void emailNotifications.notifyNewRegistration(profile).catch((notificationError) => {
         console.error("Could not queue new-registration emails:", notificationError.code, notificationError.message);
       });
     } else {
-      let profile = snap.data();
       if (isDefaultAdmin && (profile.role !== "admin" || !profile.isApproved)) {
         await userRef.update({ role: "admin", isApproved: true });
         profile = { ...profile, role: "admin", isApproved: true };
@@ -855,8 +869,8 @@ async function verifyUser(req, res, next) {
           billingStatus: "expired",
         };
       }
-      req.userProfile = profile;
     }
+    req.userProfile = profile;
 
     if (req.userProfile.deletionPending) {
       return res.status(403).json({
@@ -1098,6 +1112,34 @@ app.put("/api/admin/payment-config", verifyUser, requireAdmin, async (req, res) 
     res.status(clientError ? 400 : 500).json({
       error: clientError ? err.message : "Could not save payment recipient settings.",
     });
+  }
+});
+
+app.get("/api/admin/email-settings", verifyUser, requireAdmin, async (_req, res) => {
+  try {
+    res.json({ settings: await getEmailSettings(db) });
+  } catch (error) {
+    console.error("Admin email settings read failed:", error.code, error.message);
+    res.status(500).json({ error: "Could not load email automation settings." });
+  }
+});
+
+app.post("/api/admin/email-settings", verifyUser, requireAdmin, async (req, res) => {
+  const settings = req.body?.settings || req.body;
+  const keys = Object.keys(DEFAULT_EMAIL_SETTINGS);
+  if (!settings || keys.some((key) => typeof settings[key] !== "boolean")) {
+    return res.status(400).json({ error: "All email automation settings must be boolean values." });
+  }
+
+  const normalizedSettings = Object.fromEntries(
+    keys.map((key) => [key, settings[key]])
+  );
+  try {
+    await db.collection("settings").doc("emailConfig").set(normalizedSettings);
+    res.json({ ok: true, settings: normalizedSettings });
+  } catch (error) {
+    console.error("Admin email settings save failed:", error.code, error.message);
+    res.status(500).json({ error: "Could not save email automation settings." });
   }
 });
 

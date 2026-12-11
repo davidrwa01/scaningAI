@@ -15,6 +15,25 @@ const MAX_NOTIFICATION_ATTEMPTS = 5;
 const MAX_ATTEMPTS_PER_RUN = 3;
 const SENDING_LEASE_MS = 2 * 60 * 1000;
 
+export const DEFAULT_EMAIL_SETTINGS = Object.freeze({
+  sendWelcomeEmail: true,
+  sendAdminRegAlert: false,
+  sendFollowup6h: false,
+});
+
+export async function getEmailSettings(db) {
+  const snapshot = await db.collection("settings").doc("emailConfig").get();
+  if (!snapshot.exists) return { ...DEFAULT_EMAIL_SETTINGS };
+
+  const settings = snapshot.data() || {};
+  return Object.fromEntries(
+    Object.entries(DEFAULT_EMAIL_SETTINGS).map(([key, defaultValue]) => [
+      key,
+      typeof settings[key] === "boolean" ? settings[key] : defaultValue,
+    ])
+  );
+}
+
 function getTimestamp(value) {
   if (value && typeof value.toDate === "function") {
     const timestamp = value.toDate().getTime();
@@ -139,9 +158,10 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
     const displayName = user.displayName || user.email.split("@")[0] || "Trader";
     const createdAt = user.createdAt || new Date().toISOString();
     const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL?.trim() || "";
+    const settings = await getEmailSettings(db);
 
     await Promise.all([
-      sendAutomated({
+      settings.sendAdminRegAlert ? sendAutomated({
         workflow: "registration_admin_notification",
         workflowKey: `registration-admin:${user.uid}`,
         userId: user.uid,
@@ -151,14 +171,14 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
           email: user.email,
           createdAt,
         }),
-      }),
-      sendAutomated({
+      }) : Promise.resolve(),
+      settings.sendWelcomeEmail ? sendAutomated({
         workflow: "registration_welcome",
         workflowKey: `registration-welcome:${user.uid}`,
         userId: user.uid,
         to: user.email,
         mail: welcomeEmail({ displayName }),
-      }),
+      }) : Promise.resolve(),
     ]);
   }
 
@@ -179,6 +199,8 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
   }
 
   async function sendSixHourReminder(user) {
+    const settings = await getEmailSettings(db);
+    if (!settings.sendFollowup6h) return;
     if (!isReminderEligible(user)) return;
     if (hasActiveSubscription(user)) return;
     try {
@@ -202,6 +224,9 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
   }
 
   async function runReminderCheck(now = Date.now()) {
+    const settings = await getEmailSettings(db);
+    if (!settings.sendFollowup6h) return;
+
     const cutoff = new Date(now - REMINDER_AFTER_MS).toISOString();
     let query = db.collection("users")
       .where("createdAt", "<=", cutoff)

@@ -22,6 +22,16 @@ import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 
 const filters = ["All", "Approved", "Pending", "Admins"];
+const DEFAULT_EMAIL_SETTINGS = {
+  sendWelcomeEmail: true,
+  sendAdminRegAlert: false,
+  sendFollowup6h: false,
+};
+const EMAIL_AUTOMATION_OPTIONS = [
+  { key: "sendWelcomeEmail", label: "Welcome Email", detail: "New Users" },
+  { key: "sendAdminRegAlert", label: "Admin Registration Alert", detail: "New registrations" },
+  { key: "sendFollowup6h", label: "6-Hour Unpaid Follow-Up", detail: "Unpaid accounts" },
+];
 
 function asDate(value) {
   if (!value) return null;
@@ -104,6 +114,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [pendingReviewReason, setPendingReviewReason] = useState("");
   const [proofZoom, setProofZoom] = useState(1);
   const pendingReviewRequestId = useRef(0);
+  const emailSettingsStatusTimeout = useRef(null);
   const [emailAudience, setEmailAudience] = useState("single_user");
   const [emailTargetUid, setEmailTargetUid] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
@@ -118,6 +129,11 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [emailLogCampaignId, setEmailLogCampaignId] = useState("");
   const [emailLogsLoading, setEmailLogsLoading] = useState(false);
   const [emailLogsError, setEmailLogsError] = useState("");
+  const [emailSettings, setEmailSettings] = useState(DEFAULT_EMAIL_SETTINGS);
+  const [emailSettingsLoading, setEmailSettingsLoading] = useState(true);
+  const [emailSettingsSaving, setEmailSettingsSaving] = useState(false);
+  const [emailSettingsStatus, setEmailSettingsStatus] = useState("");
+  const [emailSettingsError, setEmailSettingsError] = useState("");
 
   const loadUsers = async () => {
     setLoadingUsers(true);
@@ -260,6 +276,53 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     }
   };
 
+  const loadEmailSettings = async () => {
+    setEmailSettingsLoading(true);
+    setEmailSettingsError("");
+    try {
+      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/email-settings`);
+      setEmailSettings({ ...DEFAULT_EMAIL_SETTINGS, ...data.settings });
+    } catch (error) {
+      logFrontendError("Could not load email automation settings", error);
+      setEmailSettingsError(getFriendlyErrorMessage(
+        error,
+        "Email automation settings could not be loaded."
+      ));
+    } finally {
+      setEmailSettingsLoading(false);
+    }
+  };
+
+  const saveEmailSettings = async (key, value) => {
+    if (emailSettingsSaving || emailSettingsLoading) return;
+    clearTimeout(emailSettingsStatusTimeout.current);
+    const previousSettings = emailSettings;
+    const nextSettings = { ...previousSettings, [key]: value };
+    setEmailSettings(nextSettings);
+    setEmailSettingsSaving(true);
+    setEmailSettingsStatus("Saving…");
+    setEmailSettingsError("");
+    try {
+      const result = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/email-settings`, {
+        method: "POST",
+        body: JSON.stringify(nextSettings),
+      });
+      setEmailSettings({ ...DEFAULT_EMAIL_SETTINGS, ...result.settings });
+      setEmailSettingsStatus("Saved");
+      emailSettingsStatusTimeout.current = setTimeout(() => setEmailSettingsStatus(""), 2000);
+    } catch (error) {
+      logFrontendError("Could not save email automation settings", error);
+      setEmailSettings(previousSettings);
+      setEmailSettingsStatus("");
+      setEmailSettingsError(getFriendlyErrorMessage(
+        error,
+        "Email automation settings could not be saved."
+      ));
+    } finally {
+      setEmailSettingsSaving(false);
+    }
+  };
+
   const loadUnsubscribedCount = async () => {
     setUnsubscribedCountLoading(true);
     setUnsubscribedCount(null);
@@ -328,7 +391,10 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     loadUsers();
     loadOverview();
     refreshHealth();
+    loadEmailSettings();
   }, [fbUser, apiUrl]);
+
+  useEffect(() => () => clearTimeout(emailSettingsStatusTimeout.current), []);
 
   const metrics = useMemo(() => {
     const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
@@ -661,6 +727,36 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                 <p className="muted">Send a message to one account or all users without an active subscription.</p>
               </div>
             </div>
+            <section className="email-automation-card" aria-labelledby="email-automation-title">
+              <div className="email-automation-heading">
+                <div>
+                  <h3 id="email-automation-title">Email Automation Controls</h3>
+                  <p className="muted">Choose which automatic emails are enabled.</p>
+                </div>
+                {emailSettingsStatus && (
+                  <span className="email-automation-status" role="status">{emailSettingsStatus}</span>
+                )}
+              </div>
+              {emailSettingsError && <div className="inline-error" role="alert">{emailSettingsError}</div>}
+              <div className="email-automation-options">
+                {EMAIL_AUTOMATION_OPTIONS.map(({ key, label, detail }) => (
+                  <label className="email-automation-option" key={key}>
+                    <span>
+                      <strong>{label}</strong>
+                      <small>{detail}</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label={label}
+                      checked={emailSettings[key]}
+                      disabled={emailSettingsLoading || emailSettingsSaving}
+                      onChange={(event) => saveEmailSettings(key, event.target.checked)}
+                    />
+                  </label>
+                ))}
+              </div>
+            </section>
             <div className="admin-email-layout">
               <form className="admin-email-form" onSubmit={sendManualEmail}>
                 {emailError && <div className="inline-error" role="alert">{emailError}</div>}
