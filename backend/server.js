@@ -662,6 +662,13 @@ function isRetryableError(err) {
   );
 }
 
+function isRateLimitError(err) {
+  const status = err?.status || err?.code;
+  return status === 429 || status === "RESOURCE_EXHAUSTED";
+}
+
+const MAX_SCAN_ATTEMPTS_PER_MODEL = 2;
+
 async function callGeminiWithTimeout(modelName, contents, schemaConfig) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
@@ -757,8 +764,11 @@ async function generateChartAnalysis({ imageBase64, mimeType, notes }) {
   }
 
   let lastError;
-  for (const modelName of modelsToTry) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let modelIndex = 0; modelIndex < modelsToTry.length; modelIndex++) {
+    const modelName = modelsToTry[modelIndex];
+    const isFallback = modelIndex > 0;
+
+    for (let attempt = 1; attempt <= MAX_SCAN_ATTEMPTS_PER_MODEL; attempt++) {
       try {
         const response = await callGeminiWithTimeout(modelName, contents, schemaConfig);
 
@@ -775,19 +785,47 @@ async function generateChartAnalysis({ imageBase64, mimeType, notes }) {
         if (!isRetryableError(err)) {
           throw err;
         }
-        const status = err?.status || err?.code;
-        const backoffMs =
-          status === 429 || status === "RESOURCE_EXHAUSTED"
-            ? attempt * 2000
-            : attempt * 500;
+
+        if (isRateLimitError(err)) {
+          console.warn(
+            `Scan ${isFallback ? "fallback" : "primary"} model ${modelName} hit 429/RESOURCE_EXHAUSTED on attempt ${attempt}; not retrying this model.`
+          );
+          break;
+        }
+
+        if (attempt >= MAX_SCAN_ATTEMPTS_PER_MODEL) {
+          break;
+        }
+
+        const backoffMs = isFallback ? 500 : attempt * 500;
         console.warn(
-          `Scan retry on ${modelName} (attempt ${attempt}): ${
-            status || err?.cause?.code || err?.message
+          `Scan retry on ${modelName} (attempt ${attempt}/${MAX_SCAN_ATTEMPTS_PER_MODEL}): ${
+            err?.status || err?.code || err?.cause?.code || err?.message
           } — waiting ${backoffMs}ms`
         );
         await sleep(backoffMs);
       }
     }
+
+    const nextModel = modelsToTry[modelIndex + 1];
+    if (nextModel) {
+      console.warn(
+        `Scan failing over from ${modelName} to ${nextModel}${
+          isRateLimitError(lastError)
+            ? " immediately due to 429/RESOURCE_EXHAUSTED rate limit"
+            : " after transient retries"
+        }.`
+      );
+    }
+  }
+
+  if (isRateLimitError(lastError)) {
+    const rateLimitError = new Error(
+      "AI chart analysis is temporarily unavailable because the AI provider rate/quota limit was reached. Please try again shortly."
+    );
+    rateLimitError.status = 429;
+    rateLimitError.code = "RESOURCE_EXHAUSTED";
+    throw rateLimitError;
   }
 
   throw lastError;
@@ -1438,6 +1476,12 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
     console.error("Scan error:", err);
     if (err?.status === 502) {
       return res.status(502).json({ error: err.message });
+    }
+    if (isRateLimitError(err)) {
+      return res.status(429).json({
+        error:
+          "AI scanner has reached its provider rate/quota limit right now. Please try again in a few minutes.",
+      });
     }
     const statusCode = isRetryableError(err) ? 503 : 500;
     res.status(statusCode).json({
