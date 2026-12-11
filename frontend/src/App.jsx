@@ -41,8 +41,10 @@ import {
 const AdminDashboard = lazy(() => import("./AdminDashboard.jsx"));
 const UserDashboard = lazy(() => import("./UserDashboard.jsx"));
 const API_URL = (
-  import.meta.env.VITE_API_URL ||
-  (import.meta.env.DEV ? "http://localhost:5000" : "")
+  __VERCEL_API_PROXY__
+    ? ""
+    : import.meta.env.VITE_API_URL ||
+      (import.meta.env.DEV ? "http://localhost:5000" : "")
 ).replace(/\/+$/, "");
 
 export default function App() {

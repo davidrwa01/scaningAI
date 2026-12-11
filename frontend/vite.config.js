@@ -42,6 +42,9 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwindcss()],
+    define: {
+      __VERCEL_API_PROXY__: JSON.stringify(process.env.VERCEL === "1"),
+    },
     server: { headers: popupAuthHeaders },
     preview: { headers: popupAuthHeaders },
   };

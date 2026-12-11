@@ -3,7 +3,8 @@
 ## Deployment targets
 
 - **Render Web Service:** Node.js backend. Set the service root directory to `backend`, build command to `npm ci`, start command to `npm start`, and health-check path to `/api/health`. The backend requires Node.js **22.19.0 or newer**.
-- **Firebase:** Authentication, Firestore, and Hosting. Build the web app from `frontend`; Hosting serves `frontend/dist` and rewrites app routes to `index.html`.
+- **Vercel:** Production web frontend. Set the project root directory to `frontend`. The Vercel rewrite in `frontend/vercel.json` proxies `/api/**` to Render server-side, so browsers use the website origin instead of resolving the Render hostname.
+- **Firebase:** Authentication and Firestore. Firebase Hosting remains available for static hosting, but it does not use the Vercel API proxy.
 - **Capacitor:** Uses the bundled web build (`frontend/dist`), not a separate API server. Build with production Vite variables before running Capacitor sync/build commands.
 
 ## Environment variables
@@ -44,7 +45,7 @@ Set these for the production Vite build (for example, in the ignored `frontend/.
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `VITE_API_URL` | Yes | Absolute **HTTPS** Render service URL, without a trailing slash. Production builds reject localhost and non-HTTPS URLs. |
+| `VITE_API_URL` | Yes | Absolute **HTTPS** Render service URL, without a trailing slash. Production builds reject localhost and non-HTTPS URLs. Vercel web builds use the same-origin rewrite; Capacitor and non-Vercel builds use this URL directly. |
 | `VITE_FIREBASE_API_KEY` | Yes | Firebase Web App configuration; this is a public client identifier, not an Admin credential. |
 | `VITE_FIREBASE_AUTH_DOMAIN` | Yes | Firebase Authentication domain. |
 | `VITE_FIREBASE_PROJECT_ID` | Yes | Same Firebase project used by the backend. |
@@ -54,6 +55,10 @@ Set these for the production Vite build (for example, in the ignored `frontend/.
 `VITE_FIREBASE_STORAGE_BUCKET` and `VITE_FIREBASE_MEASUREMENT_ID` are not needed by this app. Never put `GEMINI_API_KEY`, `FIREBASE_PRIVATE_KEY`, service-account JSON, or other server credentials in a `VITE_` variable.
 
 For production, configure Render `CORS_ORIGINS` with the exact deployed web origin(s), e.g. `https://<project-id>.web.app,https://<project-id>.firebaseapp.com,https://your-custom-domain.example`. Local Vite origins are explicitly allowed for development; Capacitor's `capacitor://localhost` and `http://localhost` origins are supported.
+
+### Vercel API proxy
+
+The public `www.smartkora.site` domain is served through Vercel. Keep Vercel's system environment variables enabled so its build exposes `VERCEL=1`. Vercel web builds then send API requests to the same origin (`/api/...`), and `frontend/vercel.json` forwards them to Render. Capacitor builds continue to use `VITE_API_URL` directly. After deploying, verify `https://www.smartkora.site/api/health` and `https://www.smartkora.site/api/plans`; browser Network requests should use `www.smartkora.site`, not `korafx-pypr.onrender.com`.
 
 ## Firebase security and deployment
 
