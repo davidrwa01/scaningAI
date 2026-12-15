@@ -21,6 +21,7 @@ import {
   SUBSCRIPTION_PLANS,
 } from "./marketingContent.js";
 import { logFrontendError } from "./errorHandling.js";
+import { getJson } from "./apiClient.js";
 import "./LandingPage.css";
 
 const MARKETS = ["Forex", "Gold", "Crypto", "Synthetic indices"];
@@ -85,14 +86,12 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
       channel.addEventListener("message", (event) => applyMetrics(event.data));
     }
 
-    fetch(`${apiUrl}/api/performance-metrics`, { cache: "no-store" })
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || `Could not load performance metrics (${response.status}).`);
+    getJson(`${apiUrl}/api/performance-metrics`, { cacheTtlMs: 60_000, timeoutMs: 12_000 })
+      .then((data) => {
         if (active) applyMetrics(data.metrics);
       })
       .catch((error) => {
-        logFrontendError("Could not load public performance metrics", error);
+        if (active) logFrontendError("Could not load public performance metrics", error);
       });
     return () => {
       active = false;
@@ -103,10 +102,8 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
 
   useEffect(() => {
     let active = true;
-    fetch(`${apiUrl}/api/plans`, { cache: "no-store" })
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || `Could not load plans (${response.status}).`);
+    getJson(`${apiUrl}/api/plans`, { cacheTtlMs: 60_000, timeoutMs: 12_000 })
+      .then((data) => {
         const livePlans = Array.isArray(data.plans) ? data.plans.filter((plan) =>
           typeof plan.id === "string" &&
           typeof plan.name === "string" &&
@@ -128,10 +125,12 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
         }
       })
       .catch((error) => {
-        logFrontendError("Could not load current subscription plans", error);
+        if (active) logFrontendError("Could not load current subscription plans", error);
         if (active) setPlanLoadStatus("unavailable");
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [apiUrl]);
 
   return (

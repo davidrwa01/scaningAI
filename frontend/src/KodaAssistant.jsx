@@ -4,7 +4,7 @@ import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 
 const welcomeMessage = {
   role: "assistant",
-  text: "Hi, I'm kodaAi. Ask me about SMART-KORAFX accounts, subscriptions, payments, scanning, or platform features.",
+  text: "Hi, I'm koraAi. Ask me about SMART-KORAFX accounts, subscriptions, payments, scanning, or platform features.",
 };
 
 export default function KodaAssistant({ fbUser, apiUrl }) {
@@ -49,7 +49,7 @@ export default function KodaAssistant({ fbUser, apiUrl }) {
         }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || `kodaAi request failed (${response.status}).`);
+      if (!response.ok) throw new Error(data.error || `koraAi request failed (${response.status}).`);
 
       setMessages((current) => [
         ...current,
@@ -76,7 +76,7 @@ export default function KodaAssistant({ fbUser, apiUrl }) {
           <header className="koda-header">
             <span className="koda-avatar"><Bot className="icon" /></span>
             <div className="koda-header-copy">
-              <strong>kodaAi</strong>
+              <strong>koraAi</strong>
               <span>SMART-KORAFX platform support</span>
             </div>
             <button type="button" className="icon-button" onClick={() => setOpen(false)} aria-label="Close kodaAi">
@@ -101,7 +101,7 @@ export default function KodaAssistant({ fbUser, apiUrl }) {
             ))}
             {sending && (
               <div className="koda-thinking" role="status">
-                <Loader2 className="icon spin" /> kodaAi is thinking…
+                <Loader2 className="icon spin" /> koraAi is thinking…
               </div>
             )}
             <div ref={messagesEndRef} />
@@ -121,7 +121,7 @@ export default function KodaAssistant({ fbUser, apiUrl }) {
               {sending ? <Loader2 className="icon spin" /> : <Send className="icon" />}
             </button>
           </form>
-          <p className="koda-scope-note">kodaAi answers platform questions only.</p>
+          <p className="koda-scope-note">koraAi answers platform questions only.</p>
         </section>
       )}
       <button

@@ -8,6 +8,7 @@ import {
   ScanLine,
   Shield,
 } from "lucide-react";
+import { formatOutcomeLabel, hasTrackableOutcome } from "./outcome.js";
 
 function parseDate(value) {
   if (!value) return null;
@@ -201,7 +202,10 @@ export default function UserDashboard({
                 </span>
                 <span className="dashboard-scan-description">
                   <strong>{scan.symbol || "Chart scan"} <small>{scan.timeframe || ""}</small></strong>
-                  <span>{scan.bias || "Analysis"} · {formatDate(scan.createdAt)}</span>
+                  <span>
+                    {scan.bias || "Analysis"} · {formatDate(scan.createdAt)}
+                    {hasTrackableOutcome(scan) ? ` · ${formatOutcomeLabel(scan.outcome)}` : ""}
+                  </span>
                 </span>
                 <span className={`signal-badge ${scan.bias === "BULLISH" ? "bullish" : scan.bias === "BEARISH" ? "bearish" : "neutral"}`}>
                   {scan.bias || "Complete"}

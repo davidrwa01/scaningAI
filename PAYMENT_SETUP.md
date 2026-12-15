@@ -85,7 +85,7 @@ Set the existing frontend variables in both Vercel Preview and Production:
 
 | Variable | Purpose |
 | --- | --- |
-| `VITE_API_URL` | Public Render backend base URL, with no trailing slash. Production builds reject localhost/loopback URLs. |
+| `VITE_API_URL` | Public API proxy origin, normally `https://www.smartkora.site`, with no trailing slash. This keeps browser and Capacitor clients from resolving Render directly. |
 | `VITE_FIREBASE_API_KEY` | Firebase web-app configuration. |
 | `VITE_FIREBASE_AUTH_DOMAIN` | Firebase Authentication domain. |
 | `VITE_FIREBASE_PROJECT_ID` | Firebase project ID. |

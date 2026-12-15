@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => {
       throw new Error("VITE_API_URL must use HTTPS for production.");
     }
     if (["localhost", "127.0.0.1", "::1"].includes(apiUrlConfig.hostname)) {
-      throw new Error("VITE_API_URL must point to the deployed backend in production.");
+      throw new Error("VITE_API_URL must point to the deployed API origin or proxy in production.");
     }
 
     const requiredFirebaseEnv = [

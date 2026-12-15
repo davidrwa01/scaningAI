@@ -11,47 +11,11 @@ import {
   Upload,
 } from "lucide-react";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import { authenticatedJson, getJson } from "./apiClient.js";
 
 const MAX_ORIGINAL_PROOF_BYTES = 5 * 1024 * 1024;
 const MAX_COMPRESSED_PROOF_BYTES = 600 * 1024;
 const ACCEPTED_PROOF_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-
-async function authenticatedJson(fbUser, url, options = {}) {
-  const token = await fbUser.getIdToken();
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      Authorization: `Bearer ${token}`,
-      ...options.headers,
-    },
-  });
-  const responseText = await response.text();
-  let data = {};
-  try {
-    data = responseText ? JSON.parse(responseText) : {};
-  } catch (parseError) {
-    logFrontendError("Payment service returned an unreadable response", {
-      status: response.status,
-      error: parseError,
-    });
-    if (response.status === 413) {
-      throw new Error("The payment screenshot request is too large. Choose an image no larger than 5 MB.");
-    }
-    if (!response.ok) {
-      throw new Error("The payment service could not complete your request. Please try again.");
-    }
-    throw new Error("The payment service returned an unreadable response.");
-  }
-  if (!response.ok) {
-    if (data.error) throw new Error(data.error);
-    if (response.status === 413) {
-      throw new Error("The payment screenshot request is too large. Choose an image no larger than 5 MB.");
-    }
-    throw new Error("The payment service could not complete your request. Please try again.");
-  }
-  return data;
-}
 
 function formatPrice(value) {
   return `$${Number(value).toFixed(2)}`;
@@ -249,11 +213,14 @@ export default function Billing({
       : `The plan is priced at ${formatPrice(selectedPlan.priceUsd)} USD. Confirm Binance's displayed ${selectedMethod.asset} equivalent before sending.`
     : "";
 
-  const loadPaymentConfig = useCallback(async (isActive = () => true) => {
+  const loadPaymentConfig = useCallback(async (isActive = () => true, force = false) => {
     setLoadingConfig(true);
     setError("");
     try {
-      const data = await authenticatedJson(fbUser, `${apiUrl}/api/payments/config`);
+      const data = await authenticatedJson(fbUser, `${apiUrl}/api/payments/config`, {
+        force,
+        cacheTtlMs: 60_000,
+      });
       if (!isActive()) return;
       setConfig(data);
       const availableMethods = [...(data.methods || []), ...(data.localMethods || [])];
@@ -279,11 +246,14 @@ export default function Billing({
     }
   }, [fbUser, apiUrl, initialPlanId]);
 
-  const loadPaymentStatus = useCallback(async () => {
+  const loadPaymentStatus = useCallback(async (force = false) => {
     setLoadingStatus(true);
     setStatusError("");
     try {
-      const data = await authenticatedJson(fbUser, `${apiUrl}/api/payments/my`);
+      const data = await authenticatedJson(fbUser, `${apiUrl}/api/payments/my`, {
+        force,
+        cacheTtlMs: 15_000,
+      });
       setPayments(Array.isArray(data.payments) ? data.payments : []);
       setSubscription(data.subscription || null);
       return data;
@@ -321,10 +291,12 @@ export default function Billing({
     setFxLoading(true);
     (async () => {
       try {
-        const response = await fetch(`${apiUrl}/api/fx/usd-rwf`, { signal: controller.signal });
-        const data = await response.json();
+        const data = await getJson(`${apiUrl}/api/fx/usd-rwf`, {
+          signal: controller.signal,
+          cacheTtlMs: 5 * 60_000,
+        });
         const rate = Number(data?.rate);
-        if (!response.ok || !Number.isFinite(rate) || rate <= 0) {
+        if (!Number.isFinite(rate) || rate <= 0) {
           throw new Error(data?.error || "The USD/RWF exchange rate is unavailable.");
         }
         if (active) {
@@ -563,8 +535,8 @@ export default function Billing({
       setProofPreview("");
       setSelectedLocalAmount(null);
       try {
-        await loadPaymentStatus();
-        await onProfileRefresh?.();
+        await loadPaymentStatus(true);
+        await onProfileRefresh?.(true);
       } catch (refreshError) {
         logFrontendError("Payment submitted, but status refresh failed", refreshError);
         setStatusError("Payment was submitted, but the latest status could not be refreshed.");
@@ -617,7 +589,7 @@ export default function Billing({
             <p className="muted">{subscriptionLabel}</p>
           </div>
           <button className="button button-secondary button-small billing-refresh-button" onClick={() => {
-            loadPaymentStatus().then(() => onProfileRefresh?.()).catch((refreshError) => {
+            loadPaymentStatus(true).then(() => onProfileRefresh?.(true)).catch((refreshError) => {
               logFrontendError("Could not refresh subscription status", refreshError);
             });
           }} disabled={loadingStatus}>
@@ -712,7 +684,7 @@ export default function Billing({
             <h2><CreditCard className="icon" /> 2. Select payment method &amp; complete</h2>
           </div>
           <button type="button" className="icon-button billing-refresh-button"
-            onClick={() => loadPaymentConfig().catch((loadError) => {
+            onClick={() => loadPaymentConfig(undefined, true).catch((loadError) => {
               logFrontendError("Could not refresh payment instructions", loadError);
             })}
             disabled={loadingConfig}

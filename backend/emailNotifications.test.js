@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createEmailNotifications, isReminderEligible } from "./emailNotifications.js";
+import {
+  createEmailNotifications,
+  DEFAULT_EMAIL_SETTINGS,
+  getEmailSettings,
+  isReminderEligible,
+} from "./emailNotifications.js";
 import { welcomeEmail } from "./emailService.js";
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
@@ -169,6 +174,12 @@ test("missing email settings use safe defaults and disabled registration workflo
   };
 
   try {
+    const settings = await getEmailSettings(db);
+    assert.deepEqual(settings, DEFAULT_EMAIL_SETTINGS);
+    assert.equal(settings.sendWelcomeEmail, false);
+    assert.equal(settings.sendAdminRegAlert, false);
+    assert.equal(settings.sendFollowup6h, false);
+
     const notifications = createEmailNotifications({
       db,
       auth: { getUser: async () => ({ disabled: false }) },
@@ -180,10 +191,8 @@ test("missing email settings use safe defaults and disabled registration workflo
       role: "user",
     });
 
-    assert.equal(sendCount, 1);
-    assert.equal(db.records.get("emailNotificationStates").size, 1);
-    const state = [...db.records.get("emailNotificationStates").values()][0];
-    assert.equal(state.workflow, "registration_welcome");
+    assert.equal(sendCount, 0);
+    assert.equal(db.records.has("emailNotificationStates"), false);
   } finally {
     globalThis.fetch = originalFetch;
     for (const [key, value] of Object.entries(oldEnvironment)) {

@@ -37,6 +37,18 @@ export function getFriendlyErrorMessage(error, fallback) {
   ) {
     return CONNECTION_MESSAGE;
   }
+  if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+    return "The request timed out. Please check your connection and try again.";
+  }
+  if (
+    Number.isInteger(error?.status) &&
+    error.status >= 400 &&
+    error.status <= 599 &&
+    detail.trim().length > 0 &&
+    detail.length <= 260
+  ) {
+    return sanitizeMessage(detail.trim());
+  }
   return fallback;
 }
 

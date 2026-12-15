@@ -57,9 +57,28 @@ This file summarizes the frontend and deployment-preparation changes made for SM
 - Payment approval stores the active plan name/status and exact plan expiry; admin user controls show remaining plan time and cannot grant access without a paid active expiry.
 - Added setup variables and staging verification steps in [PAYMENT_SETUP.md](./PAYMENT_SETUP.md).
 
+## Live market scans, SMC overlays, and setup outcomes
+
+- Added live-market scanning from the scanner controls: pick a catalog market and timeframe to load OHLC candles and analysis without uploading a chart.
+- Live candles use Finnhub first with automatic Yahoo Finance fallback (including 4-hour aggregation), with per-provider cooldowns so auth/rate-limit failures fall back quickly. A public cached catalog endpoint (`GET /api/market/symbols`) supplies the market groupings and timeframes.
+- Added deterministic Smart Money Concepts analysis in `backend/smc.js`: swing-pivot BOS/CHoCH structure, order blocks, fair value gaps, OB/FVG confluence entries, invalidation rules, ATR-based stops, and 2R/3R take-profit levels. Screenshot scans retain the existing AI chart analysis.
+- Added a lightweight-charts live candlestick view with Entry/SL/TP levels, SMC order-block/FVG/invalidation overlays, BOS/CHoCH markers, and a Show/Hide SMC toggle.
+- Added setup-outcome tracking for live scans through `POST /api/scans/:scanId/check-outcome`. Outcomes move through `PENDING`, `TP1_HIT`, `TP2_HIT`, `SL_HIT`, and `INVALIDATED` using closed post-scan candles; same-candle stop-before-target is handled conservatively, a filled setup keeps `TP1_HIT` if later stopped, and invalidation can occur before entry fills.
+- Live scans persist scan metadata and outcome fields in Firestore and show outcome badges, reasons, check timestamps, and a Check TP/SL action in the live analysis panel and scan history.
+- Added `backend/smc.test.js` covering deterministic setup generation and outcome transitions; `node --test smc.test.js` passes.
+
+## Position tool and entry-zone email alerts
+
+- Added a TradingView-style Long/Short Position tool to the live chart with Entry, Stop Loss, TP1, and TP2 zones, plus risk/reward labels (`R:R`); the tool adapts to light/dark themes and chart resizing.
+- Added entry-zone email alerts for live scans. Scans with a valid limit setup create an `entryAlerts` document and scan `entryAlert` summary; a background monitor checks pending alerts every 60 seconds, emails the account once when price enters the zone via Resend, and records queue, scan, email-log, and idempotency state.
+- Added `GET /api/scans/:scanId/entry-alert` and frontend polling so live scans and history show Watching, Entered, Invalidated, Expired, and Cancelled states plus email delivery status.
+- Alerts expire after seven days, are cancelled for ineligible accounts, and invalidate when a closed candle closes beyond the invalidation level before entry. Monitoring runs inside the Render backend process, so alerts require the service to be awake.
+- Added `backend/entryAlerts.js` and `backend/entryAlerts.test.js`; the entry-alert, email, and SMC test suite passes (`node --test entryAlerts.test.js emailNotifications.test.js emailService.test.js smc.test.js`).
+
 ## Deployment safety and verification
 
 - Added a production-build check that requires `VITE_API_URL` and rejects localhost/loopback backend URLs. This prevents a Vercel build from shipping API requests aimed at each visitor's own computer.
+- Added a Vercel same-origin `/api/**` rewrite to Render so browsers and app clients do not need to resolve the Render hostname.
 - Restricted the localhost API fallback to development mode.
 - Pinned Firebase's vulnerable transitive `@grpc/grpc-js` dependency to patched version `1.13.6`; the dependency audit then reported zero vulnerabilities.
 - Verified the production build with a hosted-style API URL, confirmed that a localhost API URL is rejected for production, and passed `git diff --check`.
@@ -67,9 +86,9 @@ This file summarizes the frontend and deployment-preparation changes made for SM
 
 ## Before deploying
 
-1. In Vercel, set `VITE_API_URL` to the public Render backend base URL for both Preview and Production. Do not use `localhost`.
+1. In Vercel and local/Capacitor builds, set `VITE_API_URL` to `https://www.smartkora.site`, the stable API proxy origin. Do not point browser or app clients directly at Render.
 2. Ensure the deployed Vercel domain is authorized in Firebase Authentication and allowed by the backend's CORS configuration.
 3. Configure the Firebase web-app environment values used by the frontend in Vercel (`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID`).
-4. Verify the Render `/api/health` endpoint and test sign-in, `/api/scan`, history, and admin functions on a Vercel Preview deployment before promoting it.
+4. Verify `https://www.smartkora.site/api/health` and `https://www.smartkora.site/api/plans`, then test sign-in, `/api/scan`, history, and admin functions on a Vercel Preview deployment before promoting it.
 
 No GitHub push or Vercel deployment was performed as part of these changes.

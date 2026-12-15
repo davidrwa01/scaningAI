@@ -42,6 +42,20 @@ function subscriptionUrl() {
   return parsedUrl.toString();
 }
 
+function appUrl() {
+  const configuredUrl = process.env.APP_URL?.trim() || "https://www.smartkora.site/";
+  const parsedUrl = new URL(configuredUrl);
+  if (parsedUrl.protocol !== "https:") {
+    throw new Error("APP_URL must use HTTPS.");
+  }
+  return parsedUrl.toString();
+}
+
+function formatAlertPrice(value) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? String(Number(numeric.toPrecision(8))) : "Not available";
+}
+
 function emailLayout({ preheader, title, content, ctaLabel, ctaUrl }) {
   const cta = ctaLabel && ctaUrl
     ? `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:26px 0 8px"><tr><td bgcolor="#FACC15" style="border-radius:6px"><a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:13px 20px;color:#09090B;font-family:Arial,sans-serif;font-size:14px;font-weight:bold;text-decoration:none">${escapeHtml(ctaLabel)}</a></td></tr></table>`
@@ -153,6 +167,57 @@ export function subscriptionActivatedEmail({ displayName, planName, subscription
     subject: "Your Smart-Korafx subscription is active",
     html: emailLayout({ preheader: "Your payment was approved and subscription activated.", title: "Subscription activated", content }),
     text: `Hi ${name},\n\nYour payment has been approved and your Smart-Korafx subscription is active.\n\nPlan: ${plan}\nAccess until: ${expiry}`,
+  };
+}
+
+export function entryZoneAlertEmail({
+  displayName,
+  displaySymbol,
+  timeframeLabel,
+  direction,
+  orderType,
+  entryLow,
+  entryHigh,
+  triggerPrice,
+  stopLoss,
+  takeProfit1,
+  takeProfit2,
+  riskReward,
+  triggeredAt,
+}) {
+  const url = appUrl();
+  const name = displayName || "there";
+  const side = direction === "BEARISH" ? "SHORT" : "LONG";
+  const orderLabel = orderType === "SELL_LIMIT" ? "SELL LIMIT" : orderType === "BUY_LIMIT" ? "BUY LIMIT" : side;
+  const symbolLabel = displaySymbol || "your market";
+  const timeframe = timeframeLabel ? ` (${timeframeLabel})` : "";
+  const entryZone = entryHigh > entryLow
+    ? `${formatAlertPrice(entryLow)} - ${formatAlertPrice(entryHigh)}`
+    : formatAlertPrice(entryLow);
+  const rrLabel = riskReward
+    ? `1:${riskReward.ratioTp1} / 1:${riskReward.ratioTp2}`
+    : "Not available";
+  const content = `<p style="margin:0;color:#52525B;font-size:14px;line-height:1.7">Hi ${escapeHtml(name)}, price has entered your ${escapeHtml(side)} position entry zone for ${escapeHtml(symbolLabel)}${escapeHtml(timeframe)}.</p>${detailRows([
+    ["Market", `${symbolLabel}${timeframe}`],
+    ["Position tool", `${side} / ${orderLabel}`],
+    ["Trigger price", formatAlertPrice(triggerPrice)],
+    ["Entry zone", entryZone],
+    ["Stop loss", formatAlertPrice(stopLoss)],
+    ["Take profit 1", formatAlertPrice(takeProfit1)],
+    ["Take profit 2", formatAlertPrice(takeProfit2)],
+    ["Risk / reward", rrLabel],
+    ["Triggered at", formatEmailDate(triggeredAt)],
+  ])}<p style="margin:0;color:#71717A;font-size:12px;line-height:1.65">Open the chart to review price action and manage risk. This alert is informational and is not financial advice.</p>`;
+  return {
+    subject: `${symbolLabel} ${side} entry zone reached at ${formatAlertPrice(triggerPrice)}`,
+    html: emailLayout({
+      preheader: `Price entered your ${symbolLabel} ${side} entry zone.`,
+      title: `${side} entry zone reached`,
+      content,
+      ctaLabel: "Open Smart-Korafx",
+      ctaUrl: url,
+    }),
+    text: `Hi ${name},\n\nPrice has entered your ${side} position entry zone for ${symbolLabel}${timeframe}.\n\nPosition tool: ${side} / ${orderLabel}\nTrigger price: ${formatAlertPrice(triggerPrice)}\nEntry zone: ${entryZone}\nStop loss: ${formatAlertPrice(stopLoss)}\nTake profit 1: ${formatAlertPrice(takeProfit1)}\nTake profit 2: ${formatAlertPrice(takeProfit2)}\nRisk / reward: ${rrLabel}\nTriggered at: ${formatEmailDate(triggeredAt)}\n\nOpen Smart-Korafx: ${url}`,
   };
 }
 

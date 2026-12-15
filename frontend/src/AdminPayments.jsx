@@ -7,7 +7,9 @@ import {
   X,
 } from "lucide-react";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
 
+const PAYMENT_PAGE_SIZE = 50;
 const paymentFilters = ["all", "pending", "approved", "rejected"];
  
 function formatDate(value) {
@@ -39,25 +41,13 @@ function formatFxRate(value) {
     : "Not available";
 }
 
-async function authenticatedJson(fbUser, url, options = {}) {
-  const token = await fbUser.getIdToken();
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      Authorization: `Bearer ${token}`,
-      ...options.headers,
-    },
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
-  return data;
-}
-
 export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
   const [filter, setFilter] = useState("pending");
   const [payments, setPayments] = useState([]);
+  const [nextCursor, setNextCursor] = useState("");
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [busyPaymentId, setBusyPaymentId] = useState("");
   const [error, setError] = useState("");
@@ -67,7 +57,7 @@ export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
   const [proofPreview, setProofPreview] = useState(null);
   const [proofLoadingId, setProofLoadingId] = useState("");
 
-  const loadPayments = useCallback(async (showRefresh = false) => {
+  const loadPayments = useCallback(async (showRefresh = false, force = false) => {
     setError("");
     setNotice("");
     if (showRefresh) setRefreshing(true);
@@ -75,9 +65,12 @@ export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
     try {
       const data = await authenticatedJson(
         fbUser,
-        `${apiUrl}/api/admin/payments?status=${encodeURIComponent(filter)}`
+        `${apiUrl}/api/admin/payments?status=${encodeURIComponent(filter)}&limit=${PAYMENT_PAGE_SIZE}`,
+        { force: force === true, cacheTtlMs: 10_000 }
       );
       setPayments(Array.isArray(data.payments) ? data.payments : []);
+      setNextCursor(typeof data.nextCursor === "string" ? data.nextCursor : "");
+      setHasMore(data.hasMore === true && Boolean(data.nextCursor));
     } catch (loadError) {
       logFrontendError("Could not load payment requests", loadError);
       setError(getFriendlyErrorMessage(loadError, "Payment requests could not be loaded. Please try again."));
@@ -90,6 +83,28 @@ export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
   useEffect(() => {
     loadPayments();
   }, [loadPayments]);
+
+  const loadMorePayments = async () => {
+    if (!nextCursor || loadingMore) return;
+    setError("");
+    setLoadingMore(true);
+    try {
+      const data = await authenticatedJson(
+        fbUser,
+        `${apiUrl}/api/admin/payments?status=${encodeURIComponent(filter)}&limit=${PAYMENT_PAGE_SIZE}&cursor=${encodeURIComponent(nextCursor)}`,
+        { cacheTtlMs: 10_000 }
+      );
+      const nextPayments = Array.isArray(data.payments) ? data.payments : [];
+      setPayments((current) => [...current, ...nextPayments]);
+      setNextCursor(typeof data.nextCursor === "string" ? data.nextCursor : "");
+      setHasMore(data.hasMore === true && Boolean(data.nextCursor));
+    } catch (loadError) {
+      logFrontendError("Could not load more payment requests", loadError);
+      setError(getFriendlyErrorMessage(loadError, "More payment requests could not be loaded. Please try again."));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => () => {
     if (proofPreview?.url) URL.revokeObjectURL(proofPreview.url);
@@ -113,7 +128,7 @@ export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
         : "Payment proof rejected. The user can see your feedback and submit again.";
       setRejecting(null);
       setRejectionReason("");
-      await loadPayments(true);
+      await loadPayments(true, true);
       await onPaymentsUpdated?.();
       setNotice(reviewNotice);
     } catch (reviewError) {
@@ -159,7 +174,7 @@ export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
           <h2>Payment proofs & subscriptions</h2>
           <p className="muted">Review receipts before changing a user’s scanning access.</p>
         </div>
-        <button className="button button-secondary" onClick={() => loadPayments(true)} disabled={refreshing}>
+        <button className="button button-secondary" onClick={() => loadPayments(true, true)} disabled={refreshing}>
           {refreshing ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
           Refresh
         </button>
@@ -236,6 +251,14 @@ export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
               </div>
             </article>
           ))}
+          {hasMore && (
+            <div className="admin-payment-load-more">
+              <button type="button" className="button button-secondary" onClick={loadMorePayments} disabled={loadingMore}>
+                {loadingMore ? <Loader2 className="icon spin" /> : null}
+                {loadingMore ? "Loading more…" : "Load more payments"}
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <p className="empty-state">No {filter === "all" ? "" : `${filter} `}payment requests found.</p>
@@ -360,6 +383,8 @@ function PaymentRecipientSettings({ fbUser, apiUrl }) {
       });
       setSettings(data.settings);
       setSource(data.source || "admin");
+      invalidateApiCache(`${apiUrl}/api/admin/payment-config`);
+      invalidateApiCache(`${apiUrl}/api/payments/config`);
       setNotice(
         data.settings.email || data.settings.payId || data.settings.wallets?.length
           ? "Payment recipients saved. Users can now load these payment instructions."

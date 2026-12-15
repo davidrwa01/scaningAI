@@ -1,21 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, Plus, RefreshCw, Save } from "lucide-react";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
-
-async function authenticatedJson(fbUser, url, options = {}) {
-  const token = await fbUser.getIdToken();
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      Authorization: `Bearer ${token}`,
-      ...options.headers,
-    },
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
-  return data;
-}
+import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
 
 function createPlanId(plans) {
   let suffix = plans.length + 1;
@@ -35,11 +21,14 @@ export default function AdminSubscriptionSettings({ fbUser, apiUrl }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const loadPlans = useCallback(async () => {
+  const loadPlans = useCallback(async (force = false) => {
     setLoading(true);
     setError("");
     try {
-      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/subscription-plans`);
+      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/subscription-plans`, {
+        force: force === true,
+        cacheTtlMs: 30_000,
+      });
       setPlans(data.plans || []);
       setSource(data.source || "default");
     } catch (loadError) {
@@ -91,6 +80,9 @@ export default function AdminSubscriptionSettings({ fbUser, apiUrl }) {
       });
       setPlans(data.plans || []);
       setSource(data.source || "admin");
+      invalidateApiCache(`${apiUrl}/api/admin/subscription-plans`);
+      invalidateApiCache(`${apiUrl}/api/plans`);
+      invalidateApiCache(`${apiUrl}/api/payments/config`);
       setNotice("Subscription plans saved. New checkout requests will use these prices and durations.");
     } catch (saveError) {
       logFrontendError("Could not save subscription plan settings", saveError);
@@ -113,7 +105,7 @@ export default function AdminSubscriptionSettings({ fbUser, apiUrl }) {
         <div className="admin-plan-settings-actions">
           <span className={`plan-config-source ${source}`}>{source} configuration</span>
           <button type="button" className="button button-secondary button-small"
-            onClick={loadPlans} disabled={loading || saving} aria-label="Refresh subscription plans">
+            onClick={() => loadPlans(true)} disabled={loading || saving} aria-label="Refresh subscription plans">
             {loading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />} Refresh
           </button>
         </div>

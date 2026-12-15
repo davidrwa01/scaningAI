@@ -10,12 +10,14 @@ import {
 import { auth, googleProvider } from "./firebase";
 import { useTheme } from "./ThemeProvider";
 import { getFriendlyAuthError, getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import { authenticatedJson, getJson, invalidateApiCache } from "./apiClient.js";
 import Billing from "./Billing.jsx";
 import WaitingApprovalPage from "./WaitingApprovalPage.jsx";
 import KodaAssistant from "./KodaAssistant.jsx";
 import LandingPage from "./LandingPage.jsx";
 import usePageSeo from "./usePageSeo.js";
 import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
+import { formatOutcomeLabel, getOutcomeTone, hasTrackableOutcome, isOutcomeFinal } from "./outcome.js";
 import {
   Activity,
   CandlestickChart,
@@ -40,12 +42,59 @@ import {
 } from "lucide-react";
 const AdminDashboard = lazy(() => import("./AdminDashboard.jsx"));
 const UserDashboard = lazy(() => import("./UserDashboard.jsx"));
+const LiveMarketChart = lazy(() => import("./LiveMarketChart.jsx"));
 const API_URL = (
   __VERCEL_API_PROXY__
     ? ""
     : import.meta.env.VITE_API_URL ||
       (import.meta.env.DEV ? "http://localhost:5000" : "")
 ).replace(/\/+$/, "");
+const PROFILE_SYNC_TIMEOUT_MS = 12_000;
+const LIVE_RESOLUTIONS = [
+  { value: "1", label: "1m" },
+  { value: "5", label: "5m" },
+  { value: "15", label: "15m" },
+  { value: "30", label: "30m" },
+  { value: "60", label: "1H" },
+  { value: "240", label: "4H" },
+  { value: "D", label: "1D" },
+  { value: "W", label: "1W" },
+  { value: "M", label: "1M" },
+];
+const FALLBACK_LIVE_MARKETS = [
+  { symbol: "OANDA:EUR_USD", display: "EUR/USD", name: "Euro / US Dollar", category: "Major pairs" },
+  { symbol: "OANDA:GBP_USD", display: "GBP/USD", name: "British Pound / US Dollar", category: "Major pairs" },
+  { symbol: "OANDA:USD_JPY", display: "USD/JPY", name: "US Dollar / Japanese Yen", category: "Major pairs" },
+  { symbol: "OANDA:USD_CHF", display: "USD/CHF", name: "US Dollar / Swiss Franc", category: "Major pairs" },
+  { symbol: "OANDA:AUD_USD", display: "AUD/USD", name: "Australian Dollar / US Dollar", category: "Major pairs" },
+  { symbol: "OANDA:USD_CAD", display: "USD/CAD", name: "US Dollar / Canadian Dollar", category: "Major pairs" },
+  { symbol: "OANDA:NZD_USD", display: "NZD/USD", name: "New Zealand Dollar / US Dollar", category: "Major pairs" },
+  { symbol: "OANDA:EUR_GBP", display: "EUR/GBP", name: "Euro / British Pound", category: "Cross pairs" },
+  { symbol: "OANDA:EUR_JPY", display: "EUR/JPY", name: "Euro / Japanese Yen", category: "Cross pairs" },
+  { symbol: "OANDA:GBP_JPY", display: "GBP/JPY", name: "British Pound / Japanese Yen", category: "Cross pairs" },
+  { symbol: "OANDA:AUD_JPY", display: "AUD/JPY", name: "Australian Dollar / Japanese Yen", category: "Cross pairs" },
+  { symbol: "OANDA:CAD_JPY", display: "CAD/JPY", name: "Canadian Dollar / Japanese Yen", category: "Cross pairs" },
+  { symbol: "OANDA:EUR_AUD", display: "EUR/AUD", name: "Euro / Australian Dollar", category: "Cross pairs" },
+  { symbol: "OANDA:XAU_USD", display: "XAU/USD", name: "Gold / US Dollar", category: "Metals" },
+  { symbol: "OANDA:XAG_USD", display: "XAG/USD", name: "Silver / US Dollar", category: "Metals" },
+];
+
+function getLiveMarketDisplay(symbol, markets = []) {
+  const catalogEntry = markets.find((market) => market.symbol === symbol);
+  if (catalogEntry?.display) return catalogEntry.display;
+  const match = /^[A-Z]+:([A-Z]{3})_([A-Z]{3})$/.exec(String(symbol || ""));
+  return match ? `${match[1]}/${match[2]}` : String(symbol || "");
+}
+
+function groupLiveMarkets(markets) {
+  const groups = new Map();
+  for (const market of markets) {
+    const category = market.category || "Markets";
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(market);
+  }
+  return [...groups.entries()];
+}
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
@@ -62,8 +111,23 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
+  const [profileSyncWarning, setProfileSyncWarning] = useState("");
+  const [profileSyncing, setProfileSyncing] = useState(false);
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
   const [imagePreview, setImagePreview] = useState(null);
   const [imagePayload, setImagePayload] = useState(null);
+  const [scanMode, setScanMode] = useState(() => {
+    try {
+      return localStorage.getItem("smart-korafx-scan-mode") === "live" ? "live" : "screenshot";
+    } catch (error) {
+      logFrontendError("Scan mode preference could not be loaded", error);
+      return "screenshot";
+    }
+  });
+  const [liveSymbol, setLiveSymbol] = useState("OANDA:EUR_USD");
+  const [liveResolution, setLiveResolution] = useState("15");
+  const [liveMarkets, setLiveMarkets] = useState(FALLBACK_LIVE_MARKETS);
+  const [liveMarket, setLiveMarket] = useState(null);
   const [notes, setNotes] = useState("");
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState(null);
@@ -71,39 +135,133 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [outcomeCheckingId, setOutcomeCheckingId] = useState("");
+  const [outcomeError, setOutcomeError] = useState("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState("");
   const [selectedPlanName, setSelectedPlanName] = useState("");
+  const googleAuthInFlightRef = useRef(false);
+  const profileSyncRequestRef = useRef(0);
+  const authUserUidRef = useRef(null);
   const fileInputRef = useRef(null);
 
-  const syncProfile = async (user) => {
-    setAuthLoading(true);
+  useEffect(() => {
     try {
-      const token = await user.getIdToken(true);
-      const response = await fetch(`${API_URL}/api/me`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        const profileError = new Error(data.error || `Profile request failed (${response.status}).`);
-        logFrontendError("Profile sync failed", profileError);
-        setProfile(null);
-        setAuthError(getFriendlyErrorMessage(profileError, "We couldn't load your account. Please try again."));
-        return;
-      }
-      setAuthError("");
-      setProfile(data.user);
+      localStorage.setItem("smart-korafx-scan-mode", scanMode);
     } catch (error) {
+      logFrontendError("Scan mode preference could not be saved", error);
+    }
+  }, [scanMode]);
+
+  useEffect(() => {
+    if (!fbUser || activeTab !== "scanner" || scanMode !== "live") return undefined;
+    let cancelled = false;
+    getJson(`${API_URL}/api/market/symbols`, {
+      cacheTtlMs: 60 * 60 * 1000,
+      timeoutMs: 10_000,
+    })
+      .then((data) => {
+        if (cancelled) return;
+        const markets = Array.isArray(data.markets)
+          ? data.markets.filter((market) =>
+            market &&
+            typeof market.symbol === "string" &&
+            typeof market.display === "string")
+          : [];
+        if (markets.length) setLiveMarkets(markets);
+      })
+      .catch((error) => {
+        logFrontendError("Live market list could not be loaded", error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, fbUser, scanMode]);
+
+  const syncProfile = async (user, { blocking = false, force = false } = {}) => {
+    const requestId = ++profileSyncRequestRef.current;
+    const controller = new AbortController();
+    const hasConfirmedProfile = profile?.uid === user.uid;
+    let timeoutId;
+    const isCurrentRequest = () =>
+      requestId === profileSyncRequestRef.current &&
+      authUserUidRef.current === user.uid;
+
+    setProfileSyncing(true);
+    if (blocking) setAuthLoading(true);
+    try {
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = window.setTimeout(() => {
+          controller.abort();
+          const timeoutError = new Error("Account service took too long to respond.");
+          timeoutError.name = "TimeoutError";
+          reject(timeoutError);
+        }, PROFILE_SYNC_TIMEOUT_MS);
+      });
+      const userProfile = await Promise.race([
+        (async () => {
+          const data = await authenticatedJson(user, `${API_URL}/api/me`, {
+            signal: controller.signal,
+            force,
+            cacheTtlMs: 20_000,
+          });
+          if (!data.user || typeof data.user !== "object") {
+            throw new Error("The account service returned an invalid profile.");
+          }
+          return data.user;
+        })(),
+        timeoutPromise,
+      ]);
+      if (!isCurrentRequest()) return;
+      setAuthError("");
+      setProfile({
+        ...userProfile,
+        uid: user.uid,
+        email: userProfile.email || user.email || "",
+        displayName: userProfile.displayName || user.displayName || user.email?.split("@")[0] || "Trader",
+        role: userProfile.role === "admin" || userProfile.role === "user"
+          ? userProfile.role
+          : "unverified",
+        isApproved: userProfile.isApproved === true,
+        manualAccess: userProfile.manualAccess === true,
+        scanCount: Number.isFinite(Number(userProfile.scanCount)) ? Number(userProfile.scanCount) : 0,
+      });
+      setProfileSyncWarning("");
+    } catch (error) {
+      if (!isCurrentRequest()) return;
       logFrontendError("Profile sync failed", error);
-      setProfile(null);
-      setAuthError(getFriendlyErrorMessage(error, "We couldn't load your account. Please try again."));
+      setProfile((current) => current?.uid === user.uid ? current : {
+        uid: user.uid,
+        email: user.email || "",
+        displayName: user.displayName || user.email?.split("@")[0] || "Trader",
+        role: "user",
+        isApproved: false,
+        manualAccess: false,
+        subscriptionStatus: "unsubscribed",
+        scanCount: 0,
+      });
+      const detail = error.name === "TimeoutError"
+        ? "The account service took too long to respond."
+        : getFriendlyErrorMessage(error, "Account details are temporarily unavailable.");
+      setProfileSyncWarning(
+        `Your sign-in succeeded, but your account details could not be refreshed. ${detail} ${
+          hasConfirmedProfile
+            ? "Your last confirmed account details are still shown."
+            : "Access remains limited until your account can be verified."
+        }`
+      );
     } finally {
-      setAuthLoading(false);
+      window.clearTimeout(timeoutId);
+      if (isCurrentRequest()) {
+        setProfileSyncing(false);
+        setAuthLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
+      authUserUidRef.current = user?.uid || null;
       setFbUser(user);
       setActiveTab("dashboard");
       setDashboardView("overview");
@@ -112,13 +270,21 @@ export default function App() {
         setAuthModalOpen(false);
         setSelectedPlanName("");
         setPassword("");
-        syncProfile(user);
+        setProfile((current) => current?.uid === user.uid ? current : null);
+        void syncProfile(user, { blocking: true });
       } else {
+        profileSyncRequestRef.current += 1;
         setProfile(null);
+        setProfileSyncWarning("");
+        setProfileSyncing(false);
         setAuthLoading(false);
       }
     });
-    return () => unsubscribe();
+    return () => {
+      profileSyncRequestRef.current += 1;
+      authUserUidRef.current = null;
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -134,7 +300,7 @@ export default function App() {
         isApproved: false,
         subscriptionStatus: "expired",
       } : current);
-      syncProfile(fbUser);
+      syncProfile(fbUser, { force: true });
     };
 
     if (expiresAt <= Date.now()) {
@@ -171,6 +337,10 @@ export default function App() {
 
   const processFile = (file) => {
     if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setScanError("Please choose a JPG, PNG, or WebP chart image.");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = reader.result;
@@ -188,7 +358,7 @@ export default function App() {
 
   useEffect(() => {
     const handlePaste = (event) => {
-      if (activeTab !== "scanner" || !hasActiveSubscription(profile)) return;
+      if (activeTab !== "scanner" || scanMode !== "screenshot" || !hasActiveSubscription(profile)) return;
       const items = event.clipboardData?.items;
       if (!items) return;
       for (const item of items) {
@@ -197,54 +367,107 @@ export default function App() {
     };
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [activeTab, profile]);
+  }, [activeTab, profile, scanMode]);
 
   const runScan = async () => {
-    if (!imagePayload || !fbUser) return;
+    if (!fbUser || scanning) return;
+    if (scanMode === "screenshot" && !imagePayload) {
+      setScanError("Choose a chart image before analyzing.");
+      return;
+    }
+    if (scanMode === "live" && !liveSymbol) {
+      setScanError("Choose a market before analyzing.");
+      return;
+    }
+    const requestMode = scanMode;
+    const requestSymbol = liveSymbol;
+    const requestResolution = liveResolution;
     setScanning(true);
     setScanError("");
+    setOutcomeError("");
+    setOutcomeCheckingId("");
+    if (requestMode === "live") {
+      setLiveMarket(null);
+    } else {
+      setResult(null);
+    }
     try {
-      const token = await fbUser.getIdToken();
-      const response = await fetch(`${API_URL}/api/scan`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      const requestBody = requestMode === "screenshot"
+        ? {
+          mode: "screenshot",
           imageBase64: imagePayload.base64,
           mimeType: imagePayload.mimeType,
           notes,
-        }),
+        }
+        : {
+          mode: "live",
+          symbol: requestSymbol,
+          resolution: requestResolution,
+          notes,
+        };
+      const data = await authenticatedJson(fbUser, `${API_URL}/api/scan`, {
+        method: "POST",
+        body: JSON.stringify(requestBody),
+        cache: false,
+        timeoutMs: 120_000,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Scan failed.");
-      setResult(data.analysis);
+      if (!data.analysis) throw new Error("The analysis response was empty. Please try again.");
+      if (requestMode === "live") {
+        const responseSymbol = data.symbol || requestSymbol;
+        setLiveMarket({
+          candles: Array.isArray(data.candles) ? data.candles : [],
+          analysis: data.analysis,
+          smc: data.smc || data.analysis?.smc || null,
+          symbol: responseSymbol,
+          displaySymbol: data.displaySymbol || getLiveMarketDisplay(responseSymbol, liveMarkets),
+          resolution: data.resolution || requestResolution,
+          provider: data.provider || "",
+          scanId: data.scanId || null,
+          outcome: data.outcome || "PENDING",
+          outcomeReason: data.outcomeReason || "",
+          outcomeCheckedAt: data.outcomeCheckedAt || null,
+          entryAlert: data.entryAlert || null,
+        });
+      } else {
+        setResult(data.analysis);
+      }
       setProfile((current) => current ? {
         ...current,
         scanCount: (Number(current.scanCount) || 0) + 1,
         lastScanAt: new Date().toISOString(),
       } : current);
+      invalidateApiCache(`${API_URL}/api/me`);
+      invalidateApiCache(`${API_URL}/api/history`);
     } catch (error) {
-      logFrontendError("Chart analysis failed", error);
-      setScanError(getFriendlyErrorMessage(error, "Analysis could not be completed. Please try again."));
+      logFrontendError(requestMode === "live" ? "Live market analysis failed" : "Chart analysis failed", error);
+      setScanError(getFriendlyErrorMessage(
+        error,
+        requestMode === "live"
+          ? "Live market analysis could not be completed. Please try again."
+          : "Chart analysis could not be completed. Please try again."
+      ));
     } finally {
       setScanning(false);
     }
   };
 
-  const fetchHistory = async () => {
+  const selectScanMode = (mode) => {
+    if (scanning || mode === scanMode) return;
+    setScanMode(mode);
+    setScanError("");
+  };
+
+  const fetchHistory = async (force = false) => {
     if (!fbUser) return;
     setHistoryLoading(true);
     setHistoryError("");
+    setOutcomeError("");
     try {
-      const token = await fbUser.getIdToken();
-      const response = await fetch(`${API_URL}/api/history`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const data = await authenticatedJson(fbUser, `${API_URL}/api/history`, {
+        force: force === true,
+        cacheTtlMs: 20_000,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load scan history.");
-      setHistory(data.scans);
+      setHistory(Array.isArray(data.scans) ? data.scans : []);
     } catch (error) {
       logFrontendError("Failed to fetch scan history", error);
       setHistoryError(getFriendlyErrorMessage(error, "Scan history couldn't be loaded. Please try again."));
@@ -253,11 +476,116 @@ export default function App() {
     }
   };
 
+  const checkScanOutcome = async (scanId) => {
+    if (!fbUser || !scanId || outcomeCheckingId) return;
+    setOutcomeCheckingId(scanId);
+    setOutcomeError("");
+    try {
+      const data = await authenticatedJson(
+        fbUser,
+        `${API_URL}/api/scans/${encodeURIComponent(scanId)}/check-outcome`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+          cache: false,
+          timeoutMs: 30_000,
+        }
+      );
+      const payloadScan = data.scan && typeof data.scan === "object" ? data.scan : {};
+      const outcome = data.outcome || payloadScan.outcome;
+      if (!outcome) throw new Error("The outcome response was empty. Please try again.");
+      const outcomeFields = {
+        outcome,
+        outcomeReason: data.outcomeReason ?? payloadScan.outcomeReason ?? "",
+        outcomeCheckedAt: data.outcomeCheckedAt ?? payloadScan.outcomeCheckedAt ?? null,
+      };
+      setHistory((current) =>
+        current.map((item) => item.id === scanId ? { ...item, ...outcomeFields } : item)
+      );
+      setLiveMarket((current) =>
+        current && current.scanId === scanId ? { ...current, ...outcomeFields } : current
+      );
+      invalidateApiCache(`${API_URL}/api/history`);
+    } catch (error) {
+      logFrontendError("Scan outcome check failed", error);
+      setOutcomeError(getFriendlyErrorMessage(
+        error,
+        "The setup outcome could not be checked. Please try again."
+      ));
+    } finally {
+      setOutcomeCheckingId("");
+    }
+  };
+
+  const entryAlertScanId = liveMarket?.scanId || "";
+  const entryAlertStatus = liveMarket?.entryAlert?.status || "";
+  const shouldPollEntryAlert = Boolean(
+    fbUser &&
+    entryAlertScanId &&
+    (entryAlertStatus === "watching" || entryAlertStatus === "pending")
+  );
   useEffect(() => {
-    if ((activeTab === "dashboard" || activeTab === "history") && hasActiveSubscription(profile)) {
+    if (!shouldPollEntryAlert) return undefined;
+    let cancelled = false;
+    let failureLogged = false;
+    const pollEntryAlert = async () => {
+      try {
+        const data = await authenticatedJson(
+          fbUser,
+          `${API_URL}/api/scans/${encodeURIComponent(entryAlertScanId)}/entry-alert`,
+          {
+            cache: false,
+            timeoutMs: 15_000,
+          }
+        );
+        if (cancelled) return;
+        failureLogged = false;
+        const nextAlert = data.entryAlert ?? null;
+        if (!nextAlert) return;
+        setLiveMarket((current) => {
+          if (!current || current.scanId !== entryAlertScanId) return current;
+          if (JSON.stringify(current.entryAlert || null) === JSON.stringify(nextAlert)) return current;
+          return { ...current, entryAlert: nextAlert };
+        });
+        setHistory((current) => {
+          const index = current.findIndex((item) => item.id === entryAlertScanId);
+          if (index === -1) return current;
+          if (JSON.stringify(current[index].entryAlert || null) === JSON.stringify(nextAlert)) return current;
+          const updated = current.slice();
+          updated[index] = { ...updated[index], entryAlert: nextAlert };
+          return updated;
+        });
+        if (nextAlert.status !== "watching" && nextAlert.status !== "pending") {
+          invalidateApiCache(`${API_URL}/api/history`);
+        }
+      } catch (error) {
+        if (!cancelled && !failureLogged) {
+          failureLogged = true;
+          logFrontendError("Entry alert status check failed", error);
+        }
+      }
+    };
+    const timer = setInterval(() => { void pollEntryAlert(); }, 20_000);
+    void pollEntryAlert();
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [shouldPollEntryAlert, fbUser, entryAlertScanId]);
+
+  const canLoadHistory = hasActiveSubscription(profile);
+  useEffect(() => {
+    if ((activeTab === "dashboard" || activeTab === "history") && canLoadHistory) {
       fetchHistory();
     }
-  }, [activeTab, profile, fbUser]);
+  }, [
+    activeTab,
+    canLoadHistory,
+    fbUser,
+    profile?.uid,
+    profile?.subscriptionStatus,
+    profile?.subscriptionExpiresAt,
+  ]);
 
   const handleEmailAuth = async (event) => {
     event.preventDefault();
@@ -275,12 +603,18 @@ export default function App() {
   };
 
   const handleGoogleAuth = async () => {
+    if (googleAuthInFlightRef.current) return;
+    googleAuthInFlightRef.current = true;
+    setGoogleAuthLoading(true);
     setAuthError("");
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
       logFrontendError("Google sign-in failed", error);
       setAuthError(getFriendlyAuthError(error, "google"));
+    } finally {
+      googleAuthInFlightRef.current = false;
+      setGoogleAuthLoading(false);
     }
   };
 
@@ -350,6 +684,12 @@ export default function App() {
           title: `Smart-Korafx | ${activeTab === "admin" ? "Admin" : activeTab === "billing" ? "Plans & Billing" : activeTab === "history" ? "Scan History" : activeTab === "scanner" ? "Chart Scanner" : "Dashboard"}`,
           description: "AI-assisted Forex and synthetic index chart analysis with Smart-Korafx.",
         };
+  const liveMarketGroups = groupLiveMarkets(liveMarkets);
+  const selectedLiveMarket = liveMarkets.find((market) => market.symbol === liveSymbol);
+  const liveSelectionChanged = Boolean(
+    liveMarket &&
+    (liveMarket.symbol !== liveSymbol || liveMarket.resolution !== liveResolution)
+  );
   usePageSeo(pageSeo.title, pageSeo.description);
 
   if (authLoading) {
@@ -379,6 +719,7 @@ export default function App() {
           onPasswordChange={setPassword}
           onSubmit={handleEmailAuth}
           onGoogleAuth={handleGoogleAuth}
+          googleAuthLoading={googleAuthLoading}
           onPasswordReset={handlePasswordReset}
           onForgotPassword={() => {
             setForgotPassword(true);
@@ -410,7 +751,7 @@ export default function App() {
           <p className="muted auth-subtitle">Your sign-in succeeded, but the workspace profile is not available yet.</p>
           {authError && <div className="inline-error">{authError}</div>}
           <div className="auth-retry">
-            <button className="button button-primary button-full" onClick={() => syncProfile(fbUser)}>
+            <button className="button button-primary button-full" onClick={() => syncProfile(fbUser, { force: true })}>
               Retry connection
             </button>
             <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
@@ -432,7 +773,9 @@ export default function App() {
         theme={theme}
         toggleTheme={toggleTheme}
         initialPlanId={selectedPlanId}
-        onProfileRefresh={() => syncProfile(fbUser)}
+        profileSyncWarning={profileSyncWarning}
+        profileSyncing={profileSyncing}
+        onProfileRefresh={(force) => syncProfile(fbUser, { force: force === true })}
         onSignOut={() => signOut(auth)}
       />
     );
@@ -504,6 +847,14 @@ export default function App() {
         </aside>
 
         <main className="main-content">
+        {profileSyncWarning && (
+          <div className="profile-sync-warning" role="status">
+            <span>{profileSyncWarning}</span>
+            <button className="button button-secondary" onClick={() => syncProfile(fbUser, { force: true })} disabled={profileSyncing}>
+              {profileSyncing ? "Retrying…" : "Retry connection"}
+            </button>
+          </div>
+        )}
         {activeTab === "dashboard" && (
           <Suspense fallback={<div className="loading-state"><Loader2 className="icon spin" /> Loading dashboard…</div>}>
             <UserDashboard
@@ -512,7 +863,7 @@ export default function App() {
               scans={history}
               loading={historyLoading}
               error={historyError}
-              onRefresh={fetchHistory}
+              onRefresh={() => fetchHistory(true)}
               onOpenScanner={() => navigateTo("scanner")}
               onOpenHistory={() => navigateTo("history")}
             />
@@ -522,35 +873,125 @@ export default function App() {
           <section className="scanner-page">
             <div className="page-heading">
               <div><p className="eyebrow">SMART-KORAFX</p><h1>Chart scanner</h1>
-                <p className="muted">Upload a chart to review market structure and trade levels.</p></div>
+                <p className="muted">Analyze a chart screenshot or live market candles.</p></div>
               <div className="scan-count"><Activity className="icon" /><span><strong className="tabular">{Number(profile.scanCount) || 0}</strong> scans</span></div>
             </div>
             <div className="scanner-grid">
               <div className="scanner-controls">
-                <button className={`upload-zone ${imagePreview ? "has-image" : ""}`}
-                  onClick={() => fileInputRef.current?.click()}
-                  onDragOver={(event) => event.preventDefault()}
-                  onDrop={(event) => { event.preventDefault(); processFile(event.dataTransfer.files[0]); }}>
-                  <input ref={fileInputRef} type="file" accept="image/*" className="visually-hidden"
-                    onChange={(event) => processFile(event.target.files[0])} />
-                  {imagePreview ? <img src={imagePreview} alt="Selected chart preview" /> : (
-                    <span className="upload-prompt"><span className="upload-icon"><Upload /></span>
-                      <strong>Choose a chart image</strong><span>Browse, drag and drop, or paste a chart</span>
-                      <small>JPG, PNG, and other image formats</small></span>
-                  )}
-                </button>
+                <div className="scan-mode-toggle" role="group" aria-label="Analysis input mode">
+                  <button type="button" className={scanMode === "screenshot" ? "active" : ""}
+                    aria-pressed={scanMode === "screenshot"} disabled={scanning}
+                    onClick={() => selectScanMode("screenshot")}>
+                    <Upload className="icon" /> Upload Screenshot
+                  </button>
+                  <button type="button" className={scanMode === "live" ? "active" : ""}
+                    aria-pressed={scanMode === "live"} disabled={scanning}
+                    onClick={() => selectScanMode("live")}>
+                    <CandlestickChart className="icon" /> Live Market
+                  </button>
+                </div>
+                {scanMode === "screenshot" ? (
+                  <button className={`upload-zone ${imagePreview ? "has-image" : ""}`}
+                    onClick={() => fileInputRef.current?.click()}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={(event) => { event.preventDefault(); processFile(event.dataTransfer.files[0]); }}>
+                    <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="visually-hidden"
+                      onChange={(event) => processFile(event.target.files[0])} />
+                    {imagePreview ? <img src={imagePreview} alt="Selected chart preview" /> : (
+                      <span className="upload-prompt"><span className="upload-icon"><Upload /></span>
+                        <strong>Choose a chart image</strong><span>Browse, drag and drop, or paste a chart</span>
+                        <small>JPG, PNG, or WebP</small></span>
+                    )}
+                  </button>
+                ) : (
+                  <>
+                    <div className="live-market-fields">
+                      <label className="notes-field">
+                        <span>Market <span className="muted">{liveMarkets.length} instruments</span></span>
+                        <select
+                          value={liveSymbol}
+                          onChange={(event) => setLiveSymbol(event.target.value)}
+                          aria-describedby="live-market-selection-note"
+                        >
+                          {liveMarketGroups.map(([category, items]) => (
+                            <optgroup key={category} label={category}>
+                              {items.map((market) => (
+                                <option key={market.symbol} value={market.symbol}>
+                                  {market.display}{market.name ? ` — ${market.name}` : ""}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                        <small className="muted" id="live-market-selection-note">
+                          {selectedLiveMarket?.name || "Choose the market to analyze"}
+                        </small>
+                      </label>
+                      <label className="notes-field">
+                        <span>Timeframe</span>
+                        <select value={liveResolution} onChange={(event) => setLiveResolution(event.target.value)}>
+                          {LIVE_RESOLUTIONS.map((resolution) => (
+                            <option key={resolution.value} value={resolution.value}>{resolution.label}</option>
+                          ))}
+                        </select>
+                        <small className="muted">100 latest candles</small>
+                      </label>
+                    </div>
+                    {liveSelectionChanged && !scanning && (
+                      <p className="live-selection-hint" role="status">
+                        Selection changed. Run Analyze market to update the chart.
+                      </p>
+                    )}
+                  </>
+                )}
                 <label className="notes-field">
                   <span>Notes <span className="muted">(optional)</span></span>
                   <input value={notes} onChange={(event) => setNotes(event.target.value)}
                     placeholder="Pair, session, or market context…" />
                 </label>
                 <button className="button button-primary button-full scan-button"
-                  onClick={runScan} disabled={!imagePayload || scanning}>
-                  {scanning ? <><Loader2 className="icon spin" /> Analyzing chart…</> : <><Sparkles className="icon" /> Analyze chart</>}
+                  onClick={runScan} disabled={(scanMode === "screenshot" && !imagePayload) || scanning}>
+                  {scanning
+                    ? <><Loader2 className="icon spin" /> Analyzing {scanMode === "live" ? "market" : "chart"}…</>
+                    : <><Sparkles className="icon" /> Analyze {scanMode === "live" ? "market" : "chart"}</>}
                 </button>
                 {scanError && <div className="inline-error">{scanError}</div>}
               </div>
-              <AnalysisPanel result={result} />
+              {scanMode === "live" ? (
+                <div className="live-analysis-column">
+                  <Suspense fallback={
+                    <section className="live-chart-panel panel live-chart-library-loading" role="status">
+                      <Loader2 className="icon spin" /> Loading chart…
+                    </section>
+                  }>
+                    <LiveMarketChart
+                      candles={liveMarket?.candles || []}
+                      analysis={liveMarket?.analysis || null}
+                      smc={liveMarket?.smc || liveMarket?.analysis?.smc || null}
+                      loading={scanning && scanMode === "live"}
+                      error={scanError}
+                      symbol={liveMarket?.displaySymbol || getLiveMarketDisplay(liveSymbol, liveMarkets)}
+                      resolution={liveMarket?.resolution || liveResolution}
+                      provider={liveMarket?.provider || ""}
+                      theme={theme}
+                    />
+                  </Suspense>
+                  <AnalysisPanel
+                    result={liveMarket?.analysis || null}
+                    outcome={liveMarket?.outcome || null}
+                    outcomeReason={liveMarket?.outcomeReason || ""}
+                    outcomeCheckedAt={liveMarket?.outcomeCheckedAt || null}
+                    outcomeChecking={Boolean(liveMarket?.scanId && outcomeCheckingId === liveMarket.scanId)}
+                    outcomeError={outcomeError}
+                    entryAlert={liveMarket?.entryAlert || null}
+                    onCheckOutcome={
+                      liveMarket?.scanId
+                        ? () => checkScanOutcome(liveMarket.scanId)
+                        : null
+                    }
+                  />
+                </div>
+              ) : <AnalysisPanel result={result} />}
             </div>
             <EducationalDisclaimer />
           </section>
@@ -560,6 +1001,7 @@ export default function App() {
           <section className="history-page">
             <div className="page-heading"><div><p className="eyebrow">YOUR ACTIVITY</p><h1>Recent scans</h1></div></div>
             {historyError && <div className="inline-error">{historyError}</div>}
+            {outcomeError && <div className="inline-error" role="alert">{outcomeError}</div>}
             {!history.length && !historyError ? <p className="empty-state">No scans recorded yet.</p> : (
               <div className="history-grid">{history.map((item) => (
                 <article className="panel history-card" key={item.id}>
@@ -574,6 +1016,44 @@ export default function App() {
                       <span className="trade-level trade-level-target">Take profit 3 <strong className="tabular">{item.takeProfit3}</strong></span>
                     )}
                   </div>
+                  {hasTrackableOutcome(item) && (
+                    <div className="history-outcome">
+                      <div className="history-outcome-summary">
+                        <OutcomeBadge status={item.outcome} />
+                        {item.outcomeCheckedAt && (
+                          <small className="muted">Checked {formatTimestamp(item.outcomeCheckedAt)}</small>
+                        )}
+                      </div>
+                      {item.id && !isOutcomeFinal(item.outcome) && (
+                        <button
+                          type="button"
+                          className="button button-secondary button-small outcome-check-button"
+                          onClick={() => checkScanOutcome(item.id)}
+                          disabled={outcomeCheckingId === item.id}
+                        >
+                          {outcomeCheckingId === item.id
+                            ? <><Loader2 className="icon spin" /> Checking…</>
+                            : "Check TP / SL"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {hasTrackableOutcome(item) && item.outcomeReason && (
+                    <p className="outcome-reason">{item.outcomeReason}</p>
+                  )}
+                  {item.entryAlert && (
+                    <div className="history-entry-alert">
+                      <span className={`entry-alert-badge entry-alert-${getEntryAlertTone(item.entryAlert.status)}`}>
+                        {getEntryAlertLabel(item.entryAlert.status)}
+                      </span>
+                      {item.entryAlert.emailStatus === "sent" && (
+                        <small className="muted">Email sent</small>
+                      )}
+                      {item.entryAlert.emailStatus === "failed" && (
+                        <small className="entry-alert-email-failed">Email delivery failed</small>
+                      )}
+                    </div>
+                  )}
                   {item.reasoning && (
                     <details className="history-description">
                       <summary>
@@ -594,7 +1074,7 @@ export default function App() {
           <Billing
             fbUser={fbUser}
             apiUrl={API_URL}
-            onProfileRefresh={() => syncProfile(fbUser)}
+            onProfileRefresh={(force) => syncProfile(fbUser, { force: force === true })}
           />
         )}
 
@@ -650,6 +1130,7 @@ function AuthDialog({
   onPasswordChange,
   onSubmit,
   onGoogleAuth,
+  googleAuthLoading,
   onPasswordReset,
   onForgotPassword,
   onBackToSignIn,
@@ -769,8 +1250,9 @@ function AuthDialog({
               </button>
             </form>
             <div className="auth-divider"><span />or<span /></div>
-            <button type="button" onClick={onGoogleAuth} className="button button-secondary button-full google-auth-button">
-              <GoogleLogo /> Continue with Google
+            <button type="button" onClick={onGoogleAuth} disabled={googleAuthLoading}
+              className="button button-secondary button-full google-auth-button">
+              {googleAuthLoading ? <><Loader2 className="icon spin" /> Opening Google sign-in…</> : <><GoogleLogo /> Continue with Google</>}
             </button>
             <p className="auth-switch">
               {isRegister ? "Already have an account?" : "Need an account?"}{" "}
@@ -799,13 +1281,30 @@ function formatTimestamp(value) {
     : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
-function AnalysisPanel({ result }) {
+function AnalysisPanel({
+  result,
+  outcome = null,
+  outcomeReason = "",
+  outcomeCheckedAt = null,
+  outcomeChecking = false,
+  outcomeError = "",
+  onCheckOutcome = null,
+  entryAlert = null,
+}) {
   if (!result) {
     return <section className="analysis-panel panel">
       <div className="analysis-empty"><CandlestickChart /><strong>Analysis appears here</strong>
-        <span>Choose an image and run a scan to see the chart breakdown.</span></div>
+        <span>Choose a screenshot or live market data to see the chart breakdown.</span></div>
     </section>;
   }
+  const activeOutcome = outcome || result.outcome || null;
+  const smcOrderType = result.smc?.orderType;
+  const hasTrackedOutcome = Boolean(activeOutcome && smcOrderType !== "NO_SETUP");
+  const canCheckOutcome = Boolean(
+    onCheckOutcome &&
+    hasTrackedOutcome &&
+    !isOutcomeFinal(activeOutcome)
+  );
   return (
     <section className="analysis-panel panel">
       <div className="analysis-heading">
@@ -824,10 +1323,186 @@ function AnalysisPanel({ result }) {
           <LevelBox label="Take profit 3" value={result.takeProfit3} tone="target" />
         )}
       </div>
+      {result.smc && <SmcSummary smc={result.smc} />}
+      {hasTrackedOutcome && (
+        <div className="outcome-panel">
+          <div className="outcome-panel-heading">
+            <div className="outcome-panel-title">
+              <h3>Setup outcome</h3>
+              <OutcomeBadge status={activeOutcome} />
+            </div>
+            {canCheckOutcome && (
+              <button
+                type="button"
+                className="button button-secondary button-small outcome-check-button"
+                onClick={onCheckOutcome}
+                disabled={outcomeChecking}
+              >
+                {outcomeChecking
+                  ? <><Loader2 className="icon spin" /> Checking…</>
+                  : "Check TP / SL"}
+              </button>
+            )}
+          </div>
+          {outcomeReason && <p className="outcome-reason">{outcomeReason}</p>}
+          {outcomeCheckedAt && (
+            <small className="muted outcome-checked-at">Last checked {formatTimestamp(outcomeCheckedAt)}</small>
+          )}
+          {outcomeError && <div className="inline-error" role="alert">{outcomeError}</div>}
+        </div>
+      )}
+      <EntryAlertPanel entryAlert={entryAlert} />
       <div className="analysis-section"><h3>Patterns & liquidity</h3>
         <div className="pattern-list">{result.patterns?.map((pattern, index) => <span key={`${pattern}-${index}`}>{pattern}</span>)}</div></div>
       <div className="analysis-section"><h3>Analyst breakdown</h3><p className="reasoning">{result.reasoning}</p></div>
     </section>
+  );
+}
+
+function OutcomeBadge({ status }) {
+  const normalised = status || "PENDING";
+  return (
+    <span className={`outcome-badge outcome-${getOutcomeTone(normalised)}`}>
+      {formatOutcomeLabel(normalised)}
+    </span>
+  );
+}
+
+function getEntryAlertPresentation(status) {
+  switch (status) {
+    case "watching":
+    case "pending":
+      return { label: "Watching entry zone", tone: "watching" };
+    case "entered":
+      return { label: "Entry zone reached", tone: "entered" };
+    case "invalidated":
+      return { label: "Invalidated", tone: "invalidated" };
+    case "expired":
+      return { label: "Expired", tone: "expired" };
+    case "cancelled":
+      return { label: "Cancelled", tone: "cancelled" };
+    case "unavailable":
+      return { label: "Email alert unavailable", tone: "unavailable" };
+    default:
+      return { label: "Entry alert", tone: "watching" };
+  }
+}
+
+function getEntryAlertTone(status) {
+  return getEntryAlertPresentation(status).tone;
+}
+
+function getEntryAlertLabel(status) {
+  return getEntryAlertPresentation(status).label;
+}
+
+function formatEntryAlertEmail(alert) {
+  switch (alert?.emailStatus) {
+    case "sent":
+      return alert.emailSentAt
+        ? `Email sent ${formatTimestamp(alert.emailSentAt)}`
+        : "Email sent";
+    case "pending":
+      return "Email alert armed";
+    case "failed":
+      return "Email delivery failed";
+    case "not_sent":
+      return "Email not sent";
+    default:
+      return "";
+  }
+}
+
+function formatEntryAlertPrice(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return "—";
+  return String(Number(numeric.toPrecision(10)));
+}
+
+function EntryAlertPanel({ entryAlert }) {
+  if (!entryAlert) return null;
+  const { label, tone } = getEntryAlertPresentation(entryAlert.status);
+  const emailText = formatEntryAlertEmail(entryAlert);
+  const hasEntryRange =
+    entryAlert.entryLow !== null &&
+    entryAlert.entryLow !== undefined &&
+    entryAlert.entryHigh !== null &&
+    entryAlert.entryHigh !== undefined;
+  const entryLowValue = Number(entryAlert.entryLow);
+  const entryHighValue = Number(entryAlert.entryHigh);
+  const entryRangeText = Number.isFinite(entryLowValue) && Number.isFinite(entryHighValue)
+    ? (entryHighValue !== entryLowValue
+      ? `${formatEntryAlertPrice(entryLowValue)} – ${formatEntryAlertPrice(entryHighValue)}`
+      : formatEntryAlertPrice(entryLowValue))
+    : "";
+  return (
+    <div className={`entry-alert-panel entry-alert-panel-${tone}`}>
+      <div className="entry-alert-panel-heading">
+        <div className="entry-alert-panel-title">
+          <h3>Entry-zone alert</h3>
+          <span className={`entry-alert-badge entry-alert-${tone}`}>{label}</span>
+        </div>
+        {emailText && <span className="entry-alert-email">{emailText}</span>}
+      </div>
+      {entryAlert.reason && <p className="entry-alert-reason">{entryAlert.reason}</p>}
+      <div className="entry-alert-meta">
+        {hasEntryRange && entryRangeText && (
+          <span>Entry zone <strong className="tabular">{entryRangeText}</strong></span>
+        )}
+        {entryAlert.triggerPrice !== null && entryAlert.triggerPrice !== undefined && (
+          <span>Trigger <strong className="tabular">{formatEntryAlertPrice(entryAlert.triggerPrice)}</strong></span>
+        )}
+        {entryAlert.lastPrice !== null && entryAlert.lastPrice !== undefined && (
+          <span>Last price <strong className="tabular">{formatEntryAlertPrice(entryAlert.lastPrice)}</strong></span>
+        )}
+        {entryAlert.triggeredAt && (
+          <span>Triggered <strong>{formatTimestamp(entryAlert.triggeredAt)}</strong></span>
+        )}
+      </div>
+      {entryAlert.error && <div className="inline-error" role="alert">{entryAlert.error}</div>}
+    </div>
+  );
+}
+
+function SmcSummary({ smc }) {
+  if (!smc) return null;
+  const formatNumber = (value) => {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? String(numeric) : "—";
+  };
+  const formatZone = (zone) => {
+    if (!zone || !Number.isFinite(Number(zone.low)) || !Number.isFinite(Number(zone.high))) return "—";
+    return `${formatNumber(zone.low)} – ${formatNumber(zone.high)}`;
+  };
+  const formatEvent = (event) => {
+    if (!event) return "—";
+    const direction = event.direction === "BEARISH" ? "bearish" : "bullish";
+    return `${event.type || event.label || "BOS"} ${direction} @ ${formatNumber(event.level)}`;
+  };
+  const orderLabel = {
+    BUY_LIMIT: "Buy limit",
+    SELL_LIMIT: "Sell limit",
+    NO_SETUP: "No setup",
+  }[smc.orderType] || smc.orderType || "—";
+  const riskReward = smc.riskReward;
+  return (
+    <div className="smc-summary">
+      <h3>Smart Money Concepts</h3>
+      <div className="smc-fact-grid">
+        <span><small>Order</small><strong>{orderLabel}</strong></span>
+        <span><small>Structure</small><strong>{smc.structure || "—"}</strong></span>
+        <span><small>Last BOS</small><strong>{formatEvent(smc.lastBos)}</strong></span>
+        <span><small>Last CHoCH</small><strong>{formatEvent(smc.choch)}</strong></span>
+        <span><small>Order block</small><strong className="tabular">{formatZone(smc.orderBlock)}</strong></span>
+        <span><small>FVG</small><strong className="tabular">{formatZone(smc.fvg)}</strong></span>
+        <span><small>Entry range</small><strong className="tabular">{formatZone(smc.entryRange)}</strong></span>
+        <span>
+          <small>Risk / reward</small>
+          <strong>{riskReward ? `1:${riskReward.ratioTp1} / 1:${riskReward.ratioTp2}` : "—"}</strong>
+        </span>
+      </div>
+      {smc.invalidationRule && <p className="smc-rule">{smc.invalidationRule}</p>}
+    </div>
   );
 }
 

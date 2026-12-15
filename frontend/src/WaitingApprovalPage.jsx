@@ -8,6 +8,8 @@ export default function WaitingApprovalPage({
   theme,
   toggleTheme,
   initialPlanId,
+  profileSyncWarning,
+  profileSyncing,
   onProfileRefresh,
   onSignOut,
 }) {
@@ -31,6 +33,14 @@ export default function WaitingApprovalPage({
       </header>
 
       <main className="waiting-main">
+        {profileSyncWarning && (
+          <div className="profile-sync-warning" role="status">
+            <span>{profileSyncWarning}</span>
+            <button className="button button-secondary" onClick={() => onProfileRefresh?.(true)} disabled={profileSyncing}>
+              {profileSyncing ? "Retrying…" : "Retry connection"}
+            </button>
+          </div>
+        )}
         <Billing
           fbUser={fbUser}
           apiUrl={apiUrl}

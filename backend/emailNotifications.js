@@ -1,5 +1,6 @@
 import {
   automatedEmailIdempotencyKey,
+  entryZoneAlertEmail,
   registrationAdminEmail,
   sendTransactionalEmail,
   subscriptionActivatedEmail,
@@ -112,11 +113,36 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
           return attempt;
         });
       } catch (claimError) {
-        console.error(`Could not claim ${workflow} email:`, claimError.code, claimError.message);
-        return;
+        console.error(`Could not claim ${workflow} email:`, claimError?.code, claimError?.message);
+        return { success: false, error: "Email notification could not be claimed." };
       }
 
-      if (claimedAttempt === null) return;
+      if (claimedAttempt === null) {
+        try {
+          const stateSnap = await stateRef.get();
+          const current = stateSnap?.exists ? stateSnap.data() : {};
+          if (current.status === "sent") {
+            return {
+              success: true,
+              alreadySent: true,
+              sentAt: current.sentAt || "",
+              emailLogId: current.emailLogId || "",
+            };
+          }
+          const attempts = Number(current.attempts) || 0;
+          const leaseExpiresAt = getTimestamp(current.leaseExpiresAt);
+          return {
+            success: false,
+            exhausted: attempts >= MAX_NOTIFICATION_ATTEMPTS,
+            inProgress: current.status === "sending" && leaseExpiresAt !== null && leaseExpiresAt > Date.now(),
+            error: current.error || "",
+          };
+        } catch (stateReadError) {
+          console.error(`Could not read ${workflow} email state:`, stateReadError?.code, stateReadError?.message);
+          return { success: false, error: "Email notification state could not be read." };
+        }
+      }
+
       const delivery = await sendTransactionalEmail(db, {
         ...mail,
         to,
@@ -126,31 +152,46 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
         idempotencyKey,
       });
 
+      const failureMessage = String(delivery.error || "Email delivery failed.").slice(0, 1000);
       try {
         if (delivery.success) {
+          const sentAt = new Date().toISOString();
           await stateRef.set({
             status: "sent",
-            sentAt: new Date().toISOString(),
+            sentAt,
             emailLogId: delivery.logId,
             providerMessageId: delivery.providerMessageId || "",
             error: "",
           }, { merge: true });
-          return;
+          return {
+            success: true,
+            alreadySent: false,
+            sentAt,
+            emailLogId: delivery.logId,
+            providerMessageId: delivery.providerMessageId || "",
+          };
         }
         await stateRef.set({
           status: "failed",
           failedAt: new Date().toISOString(),
           emailLogId: delivery.logId || "",
-          error: String(delivery.error || "Email delivery failed.").slice(0, 1000),
+          error: failureMessage,
         }, { merge: true });
       } catch (stateError) {
-        console.error(`Could not update ${workflow} email state:`, stateError.code, stateError.message);
-        return;
+        console.error(`Could not update ${workflow} email state:`, stateError?.code, stateError?.message);
+        return { success: false, exhausted: false, error: failureMessage };
       }
 
-      if (claimedAttempt >= MAX_NOTIFICATION_ATTEMPTS || runAttempt + 1 >= MAX_ATTEMPTS_PER_RUN) return;
+      if (claimedAttempt >= MAX_NOTIFICATION_ATTEMPTS || runAttempt + 1 >= MAX_ATTEMPTS_PER_RUN) {
+        return {
+          success: false,
+          exhausted: claimedAttempt >= MAX_NOTIFICATION_ATTEMPTS,
+          error: failureMessage,
+        };
+      }
       await wait(runAttempt === 0 ? 500 : 1500);
     }
+    return { success: false, error: "Email delivery failed." };
   }
 
   async function notifyNewRegistration(user) {
@@ -194,6 +235,50 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
         displayName,
         planName: user.activePlanName,
         subscriptionExpiresAt: user.subscriptionExpiresAt,
+      }),
+    });
+  }
+
+  async function notifyEntryZoneEntered({ alert, user, evaluation }) {
+    if (!alert || !alert.scanId || !user?.uid) {
+      return { success: false, skipped: true, error: "Entry alert details are incomplete." };
+    }
+    const accountStatus = String(user.status || "").toLowerCase();
+    if (
+      user.deletionPending ||
+      user.deleted ||
+      user.suspended ||
+      user.isSuspended ||
+      user.disabled ||
+      user.isDisabled ||
+      ["deleted", "suspended", "disabled", "unverified"].includes(accountStatus)
+    ) {
+      return { success: false, skipped: true, error: "This account is not eligible for entry alerts." };
+    }
+    if (typeof user.email !== "string" || !user.email.trim()) {
+      return { success: false, skipped: true, error: "A valid recipient email address is required." };
+    }
+    const setup = alert.setup || {};
+    const displayName = user.displayName || user.email.split("@")[0] || "Trader";
+    return sendAutomated({
+      workflow: "entry_zone_entered",
+      workflowKey: `entry-zone-entered:${user.uid}:${alert.scanId}`,
+      userId: user.uid,
+      to: user.email.trim(),
+      mail: entryZoneAlertEmail({
+        displayName,
+        displaySymbol: alert.displaySymbol || alert.marketSymbol || "",
+        timeframeLabel: alert.timeframeLabel || alert.resolution || "",
+        direction: setup.direction,
+        orderType: setup.orderType,
+        entryLow: setup.entryLow,
+        entryHigh: setup.entryHigh,
+        triggerPrice: evaluation?.triggerPrice,
+        stopLoss: setup.stopLoss,
+        takeProfit1: setup.takeProfit1,
+        takeProfit2: setup.takeProfit2,
+        riskReward: alert.riskReward || null,
+        triggeredAt: evaluation?.triggeredAt || new Date().toISOString(),
       }),
     });
   }
@@ -277,6 +362,7 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
   return {
     notifyNewRegistration,
     notifySubscriptionActivated,
+    notifyEntryZoneEntered,
     runReminderCheck,
     startReminderJob,
   };

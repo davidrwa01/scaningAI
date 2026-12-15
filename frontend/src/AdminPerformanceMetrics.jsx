@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, RefreshCw, Save, Trash2 } from "lucide-react";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
 
 const EMPTY_METRICS = {
   trackedWinRate: "",
@@ -11,21 +12,6 @@ const EMPTY_METRICS = {
   averageScanSeconds: "",
   averageScanSpeedNote: "",
 };
-
-async function authenticatedJson(fbUser, url, options = {}) {
-  const token = await fbUser.getIdToken();
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      Authorization: `Bearer ${token}`,
-      ...options.headers,
-    },
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
-  return data;
-}
 
 function toFormValues(metrics = {}) {
   return Object.fromEntries(Object.keys(EMPTY_METRICS).map((key) => [
@@ -52,11 +38,14 @@ export default function AdminPerformanceMetrics({ fbUser, apiUrl }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const loadMetrics = useCallback(async () => {
+  const loadMetrics = useCallback(async (force = false) => {
     setLoading(true);
     setError("");
     try {
-      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/performance-metrics`);
+      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/performance-metrics`, {
+        force: force === true,
+        cacheTtlMs: 30_000,
+      });
       setValues(toFormValues(data.metrics));
       setSource(data.source || "default");
     } catch (loadError) {
@@ -88,6 +77,8 @@ export default function AdminPerformanceMetrics({ fbUser, apiUrl }) {
       });
       setValues(toFormValues(data.metrics));
       setSource(data.source || "admin");
+      invalidateApiCache(`${apiUrl}/api/admin/performance-metrics`);
+      invalidateApiCache(`${apiUrl}/api/performance-metrics`);
       try {
         window.dispatchEvent(new CustomEvent("smartkorafx:performance-metrics", { detail: data.metrics }));
         if (typeof BroadcastChannel !== "undefined") {
@@ -128,7 +119,7 @@ export default function AdminPerformanceMetrics({ fbUser, apiUrl }) {
         <div className="admin-plan-settings-actions">
           <span className={`plan-config-source ${source}`}>{source} configuration</span>
           <button type="button" className="button button-secondary button-small"
-            onClick={loadMetrics} disabled={loading || saving} aria-label="Refresh performance metrics">
+            onClick={() => loadMetrics(true)} disabled={loading || saving} aria-label="Refresh performance metrics">
             {loading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />} Refresh
           </button>
         </div>

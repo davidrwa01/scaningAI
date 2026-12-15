@@ -20,10 +20,11 @@ import AdminPayments from "./AdminPayments.jsx";
 import AdminPerformanceMetrics from "./AdminPerformanceMetrics.jsx";
 import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
 
 const filters = ["All", "Approved", "Pending", "Admins"];
 const DEFAULT_EMAIL_SETTINGS = {
-  sendWelcomeEmail: true,
+  sendWelcomeEmail: false,
   sendAdminRegAlert: false,
   sendFollowup6h: false,
 };
@@ -74,21 +75,6 @@ function initials(user) {
     .join("");
 }
 
-async function authenticatedFetch(fbUser, url, options = {}) {
-  const token = await fbUser.getIdToken();
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      Authorization: `Bearer ${token}`,
-      ...options.headers,
-    },
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
-  return data;
-}
-
 export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [users, setUsers] = useState([]);
   const [overview, setOverview] = useState(null);
@@ -135,11 +121,14 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [emailSettingsStatus, setEmailSettingsStatus] = useState("");
   const [emailSettingsError, setEmailSettingsError] = useState("");
 
-  const loadUsers = async () => {
+  const loadUsers = async (force = false) => {
     setLoadingUsers(true);
     setUserError("");
     try {
-      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users`);
+      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/users`, {
+        force: force === true,
+        cacheTtlMs: 20_000,
+      });
       setUsers(Array.isArray(data.users) ? data.users : []);
     } catch (error) {
       logFrontendError("Failed to fetch admin users", error);
@@ -149,11 +138,14 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     }
   };
 
-  const loadOverview = async () => {
+  const loadOverview = async (force = false) => {
     setOverviewLoading(true);
     setOverviewError("");
     try {
-      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/overview`);
+      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/overview`, {
+        force: force === true,
+        cacheTtlMs: 20_000,
+      });
       setOverview(data);
     } catch (error) {
       logFrontendError("Failed to fetch admin overview", error);
@@ -164,7 +156,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   };
 
   const refreshAdminData = async () => {
-    await Promise.all([loadUsers(), loadOverview()]);
+    await Promise.all([loadUsers(true), loadOverview(true)]);
   };
 
   const openPendingReview = async (user) => {
@@ -177,9 +169,10 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setActionError("");
     setActionNotice("");
     try {
-      const data = await authenticatedFetch(
+      const data = await authenticatedJson(
         fbUser,
-        `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}/pending-payment`
+        `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}/pending-payment`,
+        { cache: false }
       );
       if (requestId === pendingReviewRequestId.current) {
         setPendingReview({ user: { ...user, ...data.user }, payment: data.payment });
@@ -207,7 +200,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setPendingReviewBusy(true);
     setPendingReviewError("");
     try {
-      const result = await authenticatedFetch(
+      const result = await authenticatedJson(
         fbUser,
         `${apiUrl}/api/admin/payments/${encodeURIComponent(payment.id)}/review`,
         {
@@ -261,12 +254,15 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     }
   };
 
-  const loadEmailLogs = async (campaignId = emailLogCampaignId) => {
+  const loadEmailLogs = async (campaignId = emailLogCampaignId, force = false) => {
     setEmailLogsLoading(true);
     setEmailLogsError("");
     try {
       const campaignQuery = campaignId ? `?campaignId=${encodeURIComponent(campaignId)}` : "";
-      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/email-logs${campaignQuery}`);
+      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/email-logs${campaignQuery}`, {
+        force: force === true,
+        cacheTtlMs: 15_000,
+      });
       setEmailLogs(Array.isArray(data.emails) ? data.emails : []);
     } catch (error) {
       logFrontendError("Could not load email delivery history", error);
@@ -280,7 +276,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setEmailSettingsLoading(true);
     setEmailSettingsError("");
     try {
-      const data = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/email-settings`);
+      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/email-settings`);
       setEmailSettings({ ...DEFAULT_EMAIL_SETTINGS, ...data.settings });
     } catch (error) {
       logFrontendError("Could not load email automation settings", error);
@@ -303,11 +299,12 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setEmailSettingsStatus("Saving…");
     setEmailSettingsError("");
     try {
-      const result = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/email-settings`, {
+      const result = await authenticatedJson(fbUser, `${apiUrl}/api/admin/email-settings`, {
         method: "POST",
         body: JSON.stringify(nextSettings),
       });
       setEmailSettings({ ...DEFAULT_EMAIL_SETTINGS, ...result.settings });
+      invalidateApiCache(`${apiUrl}/api/admin/email-settings`);
       setEmailSettingsStatus("Saved");
       emailSettingsStatusTimeout.current = setTimeout(() => setEmailSettingsStatus(""), 2000);
     } catch (error) {
@@ -323,14 +320,15 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     }
   };
 
-  const loadUnsubscribedCount = async () => {
+  const loadUnsubscribedCount = async (force = false) => {
     setUnsubscribedCountLoading(true);
     setUnsubscribedCount(null);
     setUnsubscribedCountError("");
     try {
-      const data = await authenticatedFetch(
+      const data = await authenticatedJson(
         fbUser,
-        `${apiUrl}/api/admin/emails/no-subscription/count`
+        `${apiUrl}/api/admin/emails/no-subscription/count`,
+        { force: force === true, cacheTtlMs: 15_000 }
       );
       setUnsubscribedCount(Number.isInteger(data.count) ? data.count : 0);
     } catch (error) {
@@ -354,7 +352,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setEmailError("");
     setEmailNotice("");
     try {
-      const result = await authenticatedFetch(fbUser, `${apiUrl}/api/admin/emails/send`, {
+      const result = await authenticatedJson(fbUser, `${apiUrl}/api/admin/emails/send`, {
         method: "POST",
         body: JSON.stringify({
           audience: emailAudience,
@@ -369,12 +367,12 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
         if (result.failed) setEmailError(summary);
         else setEmailNotice(summary);
         setEmailLogCampaignId(result.campaignId || "");
-        await loadEmailLogs(result.campaignId || "");
-        await loadUnsubscribedCount();
+        await loadEmailLogs(result.campaignId || "", true);
+        await loadUnsubscribedCount(true);
       } else {
         setEmailNotice(`Email sent to ${result.recipientEmail || users.find((user) => user.uid === emailTargetUid)?.email || "the selected user"}.`);
         setEmailLogCampaignId("");
-        await loadEmailLogs("");
+        await loadEmailLogs("", true);
       }
       setEmailSubject("");
       setEmailMessage("");
@@ -458,11 +456,11 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
         : item)
     );
     try {
-      await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users/${user.uid}/access`, {
+      await authenticatedJson(fbUser, `${apiUrl}/api/admin/users/${user.uid}/access`, {
         method: "PATCH",
         body: JSON.stringify({ isApproved: nextApproval }),
       });
-      await loadOverview();
+      await loadOverview(true);
     } catch (error) {
       setUsers((current) => current.map((item) => item.uid === user.uid ? user : item));
       logFrontendError("Could not update account access", error);
@@ -478,7 +476,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setActionNotice("");
     markBusy(user.uid, true);
     try {
-      await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}/manual-access`, {
+      await authenticatedJson(fbUser, `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}/manual-access`, {
         method: "PATCH",
         body: JSON.stringify({ action }),
       });
@@ -520,7 +518,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       )
     );
     try {
-      await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users/${user.uid}/role`, {
+      await authenticatedJson(fbUser, `${apiUrl}/api/admin/users/${user.uid}/role`, {
         method: "PATCH",
         body: JSON.stringify({ role }),
       });
@@ -551,7 +549,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setActionError("");
     setActionNotice("");
     try {
-      await authenticatedFetch(fbUser, `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}`, {
+      await authenticatedJson(fbUser, `${apiUrl}/api/admin/users/${encodeURIComponent(user.uid)}`, {
         method: "DELETE",
       });
       setUsers((current) => current.filter((item) => item.uid !== user.uid));
@@ -562,7 +560,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     } catch (error) {
       logFrontendError("Could not delete user", error);
       setActionError(getFriendlyErrorMessage(error, "The user could not be deleted. Please try again."));
-      await loadUsers();
+      await loadUsers(true);
     } finally {
       markBusy(user.uid, false);
     }
@@ -588,7 +586,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
           <p className="muted">Service health, platform activity, and account access.</p>
         </div>
         <button className="button button-secondary"
-          onClick={() => Promise.all([refreshHealth(), loadOverview()])}
+          onClick={() => Promise.all([refreshHealth(), loadOverview(true)])}
           disabled={healthLoading || overviewLoading}>
           {healthLoading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
           Refresh status
@@ -838,7 +836,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                     </p>
                   </div>
                   <button type="button" className="icon-button" aria-label="Refresh email history"
-                    onClick={() => loadEmailLogs()} disabled={emailLogsLoading}>
+                    onClick={() => loadEmailLogs(undefined, true)} disabled={emailLogsLoading}>
                     {emailLogsLoading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
                   </button>
                 </div>
