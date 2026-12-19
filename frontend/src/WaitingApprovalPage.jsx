@@ -16,7 +16,10 @@ export default function WaitingApprovalPage({
   return (
     <div className="waiting-page">
       <header className="waiting-header">
-        <strong className="waiting-brand">SMART-KORAFX</strong>
+        <span className="waiting-brand">
+          <img src="/logo.png" alt="" />
+          SMART-KORAFX
+        </span>
         <div className="waiting-header-actions">
           <button
             className="theme-toggle"

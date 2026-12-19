@@ -10,7 +10,7 @@ import { welcomeEmail } from "./emailService.js";
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
-function createFakeFirestore() {
+function createFakeDb() {
   const collections = new Map();
   let nextId = 0;
   let transactionTail = Promise.resolve();
@@ -117,7 +117,7 @@ test("concurrent registration observations send each automated email only once",
   };
 
   try {
-    const db = createFakeFirestore();
+    const db = createFakeDb();
     await db.collection("settings").doc("emailConfig").set({
       sendWelcomeEmail: true,
       sendAdminRegAlert: true,
@@ -154,7 +154,7 @@ test("concurrent registration observations send each automated email only once",
 });
 
 test("missing email settings use safe defaults and disabled registration workflows do not send", async () => {
-  const db = createFakeFirestore();
+  const db = createFakeDb();
   const oldEnvironment = {
     RESEND_API_KEY: process.env.RESEND_API_KEY,
     EMAIL_FROM: process.env.EMAIL_FROM,
@@ -203,7 +203,7 @@ test("missing email settings use safe defaults and disabled registration workflo
 });
 
 test("disabled six-hour automation exits before loading users", async () => {
-  const db = createFakeFirestore();
+  const db = createFakeDb();
   const notifications = createEmailNotifications({
     db,
     auth: { getUser: async () => ({ disabled: false }) },

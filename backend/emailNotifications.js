@@ -9,8 +9,10 @@ import {
 } from "./emailService.js";
 
 const REMINDER_AFTER_MS = 6 * 60 * 60 * 1000;
-const REMINDER_SCAN_INTERVAL_MS = 15 * 60 * 1000;
+const REMINDER_SCAN_INTERVAL_MS = 60 * 60 * 1000;
+const REMINDER_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const USER_PAGE_SIZE = 100;
+const REMINDER_MAX_USERS_PER_RUN = 400;
 const AUTH_CHECK_CONCURRENCY = 5;
 const MAX_NOTIFICATION_ATTEMPTS = 5;
 const MAX_ATTEMPTS_PER_RUN = 3;
@@ -59,6 +61,7 @@ export function isReminderEligible(user, now = Date.now()) {
     user.isSuspended ||
     user.disabled ||
     user.isDisabled ||
+    user.followupReminderAt ||
     ["deleted", "suspended", "disabled"].includes(String(user.status || "").toLowerCase()) ||
     user.manualAccess === true ||
     user.pendingPaymentRequestId ||
@@ -283,23 +286,22 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
     });
   }
 
-  async function sendSixHourReminder(user) {
-    const settings = await getEmailSettings(db);
-    if (!settings.sendFollowup6h) return;
-    if (!isReminderEligible(user)) return;
-    if (hasActiveSubscription(user)) return;
+  async function sendSixHourReminder(user, settings) {
+    if (!settings.sendFollowup6h) return { skipped: "disabled" };
+    if (!isReminderEligible(user)) return { skipped: "ineligible" };
+    if (hasActiveSubscription(user)) return { skipped: "active" };
     try {
       const authUser = await auth.getUser(user.uid);
-      if (authUser.disabled) return;
+      if (authUser.disabled) return { skipped: "disabled_account" };
     } catch (authError) {
       if (authError.code !== "auth/user-not-found") {
         console.error("Could not verify reminder recipient account:", authError.code, authError.message);
       }
-      return;
+      return { skipped: "auth_unavailable" };
     }
 
     const displayName = user.displayName || user.email.split("@")[0] || "Trader";
-    await sendAutomated({
+    return sendAutomated({
       workflow: "subscription_reminder_6h",
       workflowKey: `subscription-reminder-6h:${user.uid}`,
       userId: user.uid,
@@ -308,35 +310,110 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
     });
   }
 
+  async function markReminderProcessed(user, status) {
+    try {
+      await db.collection("users").doc(user.uid).set({
+        followupReminderAt: new Date().toISOString(),
+        followupReminderStatus: status,
+      }, { merge: true });
+    } catch (error) {
+      console.error("Could not record reminder status:", error.code, error.message);
+    }
+  }
+
+  async function readReminderWatermark() {
+    try {
+      const snapshot = await db.collection("emailNotificationStates").doc("reminder-scan").get();
+      if (!snapshot?.exists) return null;
+      const watermark = Date.parse(snapshot.data()?.lastCutoff);
+      return Number.isFinite(watermark) ? watermark : null;
+    } catch (error) {
+      console.error("Could not read reminder watermark:", error.code, error.message);
+      return null;
+    }
+  }
+
+  async function writeReminderWatermark(lastCreatedAt) {
+    try {
+      const stateRef = db.collection("emailNotificationStates").doc("reminder-scan");
+      await db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(stateRef);
+        const current = snapshot?.exists ? Date.parse(snapshot.data()?.lastCutoff) : NaN;
+        const next = Date.parse(lastCreatedAt);
+        if (!Number.isFinite(next)) return;
+        if (Number.isFinite(current) && current >= next) return;
+        transaction.set(stateRef, {
+          lastCutoff: lastCreatedAt,
+          updatedAt: new Date().toISOString(),
+        }, { merge: true });
+      });
+    } catch (error) {
+      console.error("Could not save reminder watermark:", error.code, error.message);
+    }
+  }
+
   async function runReminderCheck(now = Date.now()) {
     const settings = await getEmailSettings(db);
     if (!settings.sendFollowup6h) return;
 
-    const cutoff = new Date(now - REMINDER_AFTER_MS).toISOString();
+    const cutoffMs = now - REMINDER_AFTER_MS;
+    const cutoff = new Date(cutoffMs).toISOString();
+    const earliest = cutoffMs - REMINDER_LOOKBACK_MS;
+    const watermark = await readReminderWatermark();
+    const lowerMs = Math.min(Math.max(watermark ?? earliest, earliest), cutoffMs);
+    const lowerIso = new Date(lowerMs).toISOString();
+
     let query = db.collection("users")
+      .where("createdAt", ">", lowerIso)
       .where("createdAt", "<=", cutoff)
       .orderBy("createdAt")
       .limit(USER_PAGE_SIZE);
     let snapshot;
+    let processed = 0;
+    let lastProcessedAt = "";
 
     do {
       snapshot = await query.get();
-      const eligibleProfiles = snapshot.docs
+      const recentProfiles = snapshot.docs
         .map((document) => ({ uid: document.id, ...document.data() }))
-        .filter((user) => isReminderEligible(user, now) && !hasActiveSubscription(user));
+        .filter((user) => {
+          const createdAt = getTimestamp(user.createdAt);
+          return createdAt !== null && createdAt <= cutoffMs;
+        });
+      const eligibleProfiles = recentProfiles.filter((user) =>
+        isReminderEligible(user, now) && !hasActiveSubscription(user)
+      );
 
       for (let index = 0; index < eligibleProfiles.length; index += AUTH_CHECK_CONCURRENCY) {
         const batch = eligibleProfiles.slice(index, index + AUTH_CHECK_CONCURRENCY);
-        await Promise.all(batch.map((user) => sendSixHourReminder(user)));
+        await Promise.all(batch.map(async (user) => {
+          const delivery = await sendSixHourReminder(user, settings);
+          if (delivery?.success || delivery?.alreadySent) {
+            await markReminderProcessed(user, "sent");
+          } else if (delivery?.exhausted) {
+            await markReminderProcessed(user, "failed");
+          }
+        }));
       }
 
+      const lastDocument = snapshot.docs[snapshot.docs.length - 1];
+      const lastCreatedMs = getTimestamp(lastDocument?.data()?.createdAt);
+      if (lastCreatedMs !== null && lastCreatedMs > lowerMs) {
+        lastProcessedAt = new Date(lastCreatedMs).toISOString();
+      }
+
+      processed += snapshot.size;
       if (snapshot.size < USER_PAGE_SIZE) break;
+      if (processed >= REMINDER_MAX_USERS_PER_RUN) break;
       query = db.collection("users")
+        .where("createdAt", ">", lowerIso)
         .where("createdAt", "<=", cutoff)
         .orderBy("createdAt")
-        .startAfter(snapshot.docs[snapshot.docs.length - 1])
+        .startAfter(lastDocument)
         .limit(USER_PAGE_SIZE);
     } while (!snapshot.empty);
+
+    if (lastProcessedAt) await writeReminderWatermark(lastProcessedAt);
   }
 
   function startReminderJob() {

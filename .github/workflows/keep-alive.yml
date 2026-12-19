@@ -1,0 +1,24 @@
+name: Keep Render backend awake
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Poll backend health endpoint
+        run: |
+          for attempt in 1 2 3; do
+            if curl -fsS --max-time 100 https://korafx-pypr.onrender.com/api/health; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1

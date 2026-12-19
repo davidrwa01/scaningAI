@@ -1,8 +1,19 @@
-const DEFAULT_SCAN_INTERVAL_MS = 60_000;
+const DEFAULT_SCAN_INTERVAL_MS = 3 * 60_000;
 const MIN_SCAN_INTERVAL_MS = 15_000;
 const DEFAULT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_PAGE_SIZE = 25;
 const DEFAULT_MAX_ALERTS_PER_RUN = 100;
+const DEFAULT_QUEUE_REFRESH_MS = 15 * 60_000;
+const DEFAULT_EMPTY_QUEUE_REFRESH_MS = 5 * 60_000;
+const DEFAULT_PROGRESS_PERSIST_MS = 30 * 60_000;
+
+function getLastPersistedMs(alert) {
+  for (const value of [alert?.lastCheckedAt, alert?.updatedAt, alert?.createdAt]) {
+    const timestamp = Date.parse(value);
+    if (Number.isFinite(timestamp)) return timestamp;
+  }
+  return 0;
+}
 
 function roundPrice(value) {
   const numeric = Number(value);
@@ -312,11 +323,47 @@ export function createEntryAlertMonitor({
   maxAgeMs = Number(process.env.ENTRY_ALERT_MAX_AGE_MS) || DEFAULT_MAX_AGE_MS,
   pageSize = DEFAULT_PAGE_SIZE,
   maxAlertsPerRun = DEFAULT_MAX_ALERTS_PER_RUN,
+  queueRefreshMs = Number(process.env.ENTRY_ALERT_QUEUE_REFRESH_MS) || DEFAULT_QUEUE_REFRESH_MS,
+  emptyQueueRefreshMs = Number(process.env.ENTRY_ALERT_EMPTY_QUEUE_REFRESH_MS) || DEFAULT_EMPTY_QUEUE_REFRESH_MS,
+  progressPersistMs = Number(process.env.ENTRY_ALERT_PROGRESS_PERSIST_MS) || DEFAULT_PROGRESS_PERSIST_MS,
   logger = console,
 } = {}) {
   const alertCollection = () => db.collection("entryAlerts");
   const scanDocument = (alert) =>
     db.collection("users").doc(alert.userId).collection("scans").doc(alert.scanId);
+  const pendingAlerts = new Map();
+  let lastHydratedAt = 0;
+  let hydrationPromise = null;
+
+  function rememberAlert(alert) {
+    if (!alert?.id || alert.status !== "pending") return;
+    const existing = pendingAlerts.get(alert.id);
+    pendingAlerts.set(alert.id, {
+      ...(existing || {}),
+      ...alert,
+      _lastPersistedAt: Math.max(
+        existing?._lastPersistedAt || 0,
+        getLastPersistedMs(alert)
+      ),
+    });
+  }
+
+  function forgetAlert(alertId) {
+    pendingAlerts.delete(alertId);
+  }
+
+  async function hydratePendingAlerts() {
+    if (hydrationPromise) return hydrationPromise;
+    hydrationPromise = (async () => {
+      const alerts = await loadPendingAlerts();
+      pendingAlerts.clear();
+      for (const alert of alerts) rememberAlert(alert);
+      lastHydratedAt = now();
+    })().finally(() => {
+      hydrationPromise = null;
+    });
+    return hydrationPromise;
+  }
 
   async function updateQueueRecord(alert, patch, nowIso) {
     const update = { ...patch, updatedAt: nowIso };
@@ -326,17 +373,36 @@ export function createEntryAlertMonitor({
 
   async function resolveAlert(alert, patch, nowIso) {
     const updated = await updateQueueRecord(alert, patch, nowIso);
+    forgetAlert(alert.id);
     try {
       await scanDocument(alert).update({ entryAlert: buildScanAlertFromRecord(updated, nowIso) });
     } catch (scanError) {
       logger.error?.("Entry alert scan update failed:", scanError?.code, scanError?.message);
     }
     try {
-      onAlertResolved?.(alert.userId);
+      onAlertResolved?.(alert.userId, alert);
     } catch (cacheError) {
       logger.error?.("Entry alert cache invalidation failed:", cacheError?.message);
     }
     return updated;
+  }
+
+  function shouldPersistProgress(alert, update, nowMs) {
+    const lastPersisted = alert._lastPersistedAt || getLastPersistedMs(alert);
+    if (!Number.isFinite(lastPersisted) || lastPersisted <= 0) return true;
+    if (nowMs - lastPersisted >= progressPersistMs) return true;
+    return typeof update.error === "string" && update.error !== String(alert.error || "");
+  }
+
+  async function persistProgress(alert, update, nowMs, nowIso) {
+    if (!shouldPersistProgress(alert, update, nowMs)) return false;
+    await alertCollection().doc(alert.id).update({
+      ...update,
+      updatedAt: nowIso,
+    });
+    alert._lastPersistedAt = nowMs;
+    Object.assign(alert, update);
+    return true;
   }
 
   async function loadPendingAlerts() {
@@ -358,15 +424,40 @@ export function createEntryAlertMonitor({
     return alerts.slice(0, maxAlertsPerRun);
   }
 
+  function enqueue(alert) {
+    if (!alert?.id) return false;
+    if (alert.status !== "pending") {
+      forgetAlert(alert.id);
+      return false;
+    }
+    rememberAlert(alert);
+    return true;
+  }
+
+  function size() {
+    return pendingAlerts.size;
+  }
+
   async function runCheck() {
     const stats = { checked: 0, entered: 0, invalidated: 0, expired: 0, cancelled: 0, errors: 0 };
     const nowMs = now();
     const nowIso = new Date(nowMs).toISOString();
     const nowSec = Math.floor(nowMs / 1000);
-    const pendingAlerts = await loadPendingAlerts();
+
+    const refreshInterval = pendingAlerts.size ? queueRefreshMs : emptyQueueRefreshMs;
+    if (!lastHydratedAt || nowMs - lastHydratedAt >= refreshInterval) {
+      try {
+        await hydratePendingAlerts();
+      } catch (hydrateError) {
+        stats.errors += 1;
+        logger.error?.("Entry alert queue refresh failed:", hydrateError?.code, hydrateError?.message);
+      }
+    }
+
+    const pending = [...pendingAlerts.values()];
     const groups = new Map();
 
-    for (const alert of pendingAlerts) {
+    for (const alert of pending) {
       const createdMs = Date.parse(alert.createdAt);
       if (!Number.isFinite(createdMs) || nowMs - createdMs > maxAgeMs) {
         stats.expired += 1;
@@ -429,11 +520,10 @@ export function createEntryAlertMonitor({
         for (const alert of group.alerts) {
           stats.errors += 1;
           try {
-            await alertCollection().doc(alert.id).update({
+            await persistProgress(alert, {
               lastCheckedAt: nowIso,
               error: message,
-              updatedAt: nowIso,
-            });
+            }, nowMs, nowIso);
           } catch (updateError) {
             logger.error?.("Entry alert fetch error update failed:", updateError?.code, updateError?.message);
           }
@@ -455,13 +545,12 @@ export function createEntryAlertMonitor({
           });
 
           if (evaluation.status === "watching") {
-            await alertCollection().doc(alert.id).update({
+            await persistProgress(alert, {
               lastCheckedAt: nowIso,
               lastPrice: evaluation.lastPrice,
               reason: evaluation.reason,
               error: "",
-              updatedAt: nowIso,
-            });
+            }, nowMs, nowIso);
             continue;
           }
 
@@ -551,21 +640,19 @@ export function createEntryAlertMonitor({
           }
 
           stats.errors += 1;
-          await alertCollection().doc(alert.id).update({
+          await persistProgress(alert, {
             lastCheckedAt: nowIso,
             lastPrice: evaluation.lastPrice,
             error: String(delivery?.error || "Email delivery failed.").slice(0, 500),
-            updatedAt: nowIso,
-          });
+          }, nowMs, nowIso);
         } catch (evaluationError) {
           stats.errors += 1;
           logger.error?.("Entry alert evaluation failed:", evaluationError?.code, evaluationError?.message);
           try {
-            await alertCollection().doc(alert.id).update({
+            await persistProgress(alert, {
               lastCheckedAt: nowIso,
               error: String(evaluationError?.message || "Entry alert check failed.").slice(0, 500),
-              updatedAt: nowIso,
-            });
+            }, nowMs, nowIso);
           } catch (updateError) {
             logger.error?.("Entry alert error update failed:", updateError?.code, updateError?.message);
           }
@@ -596,5 +683,5 @@ export function createEntryAlertMonitor({
     return () => clearInterval(timer);
   }
 
-  return { runCheck, start };
+  return { runCheck, start, enqueue, size };
 }

@@ -88,6 +88,32 @@ test("analyzeSmcCandles returns NO_SETUP when there is not enough data", () => {
   assert.equal(buildOutcomeSetup({ ...analysis, mode: "live" }), null);
 });
 
+test("analyzeSmcCandles identifies a liquidity sweep of a prior swing low", () => {
+  const sweepCandles = [
+    candle(BASE_TIME, 100.0, 100.5, 99.5, 100.0),
+    candle(BASE_TIME + BAR_SECONDS, 100.0, 100.6, 99.2, 100.1),
+    candle(BASE_TIME + BAR_SECONDS * 2, 100.1, 100.4, 98.0, 100.2),
+    candle(BASE_TIME + BAR_SECONDS * 3, 100.2, 100.7, 99.0, 100.3),
+    candle(BASE_TIME + BAR_SECONDS * 4, 100.3, 100.8, 98.5, 100.5),
+    candle(BASE_TIME + BAR_SECONDS * 5, 100.5, 100.9, 97.5, 100.0),
+    candle(BASE_TIME + BAR_SECONDS * 6, 100.0, 101.0, 99.5, 100.4),
+  ];
+  const { smc } = analyzeSmcCandles({
+    candles: sweepCandles,
+    symbol: "EURUSD",
+    displaySymbol: "EUR/USD",
+    resolution: "1h",
+    timeframeLabel: "1H",
+  });
+
+  assert.ok(smc.liquiditySweep);
+  assert.equal(smc.liquiditySweep.type, "SWEEP_LOW");
+  assert.equal(smc.liquiditySweep.direction, "BULLISH");
+  assert.equal(smc.liquiditySweep.level, 98);
+  assert.equal(smc.liquiditySweep.close, 100);
+  assert.equal(smc.liquiditySweep.sweptAt, BASE_TIME + BAR_SECONDS * 5);
+});
+
 test("evaluateSetupOutcome ignores candles before the scan and waits for a completed candle", () => {
   const preScanFill = candle(createdSec - BAR_SECONDS, 100, 110, 97, 105);
   const result = evaluateSetupOutcome({

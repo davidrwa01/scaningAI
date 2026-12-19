@@ -6,4 +6,5 @@ dist/
 serviceAccountKey.json
 *firebase-adminsdk*.json
 .md
-.env.example
+backend/scripts/backups/
+backend/scripts/*.log

@@ -68,9 +68,26 @@ export function getFriendlyAuthError(error, action) {
   if (["auth/user-not-found", "auth/wrong-password", "auth/invalid-credential"].includes(code)) {
     return "The email or password is incorrect. Check your details and try again.";
   }
-  if (code === "auth/popup-closed-by-user") return "Sign-in was cancelled. Try again when you're ready.";
-  if (["auth/popup-blocked", "auth/unauthorized-domain"].includes(code)) {
-    return "This sign-in option is temporarily unavailable. Try signing in with email.";
+  if (["auth/popup-closed-by-user", "auth/cancelled-popup-request"].includes(code)) {
+    return "Sign-in was cancelled. Try again when you're ready.";
+  }
+  if (code === "auth/popup-blocked") {
+    return "Your browser blocked the Google sign-in window. Allow popups for this site and try again, or sign in with email.";
+  }
+  if (code === "auth/unauthorized-domain") {
+    return "Google sign-in is not authorized for this address. Use email and password or contact support.";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "This sign-in method is not enabled yet. Use email and password or contact support.";
+  }
+  if (code === "auth/operation-not-supported-in-this-environment") {
+    return "Google sign-in is not available in this browser. Try signing in with email.";
+  }
+  if (code === "auth/account-exists-with-different-credential") {
+    return "An account with this email already exists using another sign-in method. Sign in with your email and password instead.";
+  }
+  if (code === "auth/web-storage-unsupported") {
+    return "Your browser is blocking the storage needed to sign in. Allow cookies/site data for this site and try again.";
   }
   if (action === "passwordReset") {
     return "We couldn't send a password reset link. Check the email and try again.";

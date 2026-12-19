@@ -28,11 +28,11 @@ IDs must be unique lowercase letters/numbers/hyphens, durations must be 1–3650
 
 The current scanner remains synchronous and does not have a priority queue. Plan tiers change price/duration and access period only; do not advertise priority processing until a separate queue scheduler is implemented.
 
-Admins can also edit prices, durations, names, and enabled status in **Admin Tools → Subscription settings**. Saved admin settings in Firestore (`systemConfig/subscriptionPlans`) override `SUBSCRIPTION_PLANS_JSON`; at least one plan must remain enabled. New checkouts use the current configured values. Payment requests already submitted retain the plan amount and duration recorded at submission.
+Admins can also edit prices, durations, names, and enabled status in **Admin Tools → Subscription settings**. Saved admin settings in Supabase (`system_config` / `subscriptionPlans`) override `SUBSCRIPTION_PLANS_JSON`; at least one plan must remain enabled. New checkouts use the current configured values. Payment requests already submitted retain the plan amount and duration recorded at submission.
 
 ## Public performance metrics
 
-Admins can publish the tracked setup win rate, its sample size and method note, average risk-to-reward, and average scan speed in **Admin Tools → Performance metrics**. Values are stored in Firestore at `systemConfig/performanceMetrics` and are read by the Landing Page through `GET /api/performance-metrics`. Publishing a win rate requires both a positive sample size and a method note. Use **Clear published metrics** to remove all displayed values; the Landing Page then returns to its “Not published” state. Publish only verified historical figures with a clearly stated method; results do not guarantee future outcomes.
+Admins can publish the tracked setup win rate, its sample size and method note, average risk-to-reward, and average scan speed in **Admin Tools → Performance metrics**. Values are stored in Supabase in the `system_config` document `performanceMetrics` and are read by the Landing Page through `GET /api/performance-metrics`. Publishing a win rate requires both a positive sample size and a method note. Use **Clear published metrics** to remove all displayed values; the Landing Page then returns to its “Not published” state. Publish only verified historical figures with a clearly stated method; results do not guarantee future outcomes.
 
 ## Backend environment (local `backend/.env` and Render)
 
@@ -68,15 +68,15 @@ Example `LOCAL_PAYMENT_METHODS_JSON` for MTN Mobile Money:
 
 The backend fetches and caches the USD/RWF quote for 10 minutes. If the provider is unavailable, the endpoint responds with the fallback rate `1480.81` and marks it `isFallback: true`; checkout labels fallback rates clearly. RWF checkout pre-fills `round(plan USD price × rate)`, but users can adjust the amount to match the transfer. Optional `suggestedAmountsByPlan` may be used for other local currencies; it is not used to replace the live RWF conversion. The submitted RWF amount, USD plan price, rate, source, timestamp, and fallback status are recorded for admin review. The plan's configured USD price remains authoritative for subscription activation.
 
-Keep the existing backend variables configured as before, including `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, and `GEMINI_API_KEY`. Payment-proof uploads do not require Firebase Storage, a Storage bucket, or new frontend payment secrets. Receipt images are compressed in the browser to 600 KiB or less and stored as Base64 with their MIME type in each Firestore `paymentRequests` document. Keep `paymentRequests` and subscription-entitlement fields server-managed; users receive their own status through the authenticated API, not direct Firestore writes.
+Keep `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` (Firebase Authentication token verification), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `GEMINI_API_KEY` configured on the backend. Payment-proof uploads do not require Firebase Storage, a Storage bucket, or new frontend payment secrets. Receipt images are compressed in the browser to 600 KiB or less and stored as Base64 with their MIME type in each Supabase `payment_requests` record. Keep payment requests and subscription-entitlement fields server-managed; users receive their own status through the authenticated API, not direct database writes.
 
 ### Troubleshooting payment-proof submission
 
-- Payment proof upload does not use Firebase Storage. If Firestore cannot save a submission, check the backend logs and service-account Firestore permissions.
+- Payment proof upload does not use Firebase Storage. If Supabase cannot save a submission, check the backend logs, `SUPABASE_SERVICE_ROLE_KEY`, and that the schema has been applied with `npm run schema:apply`.
 - `You already have a payment request waiting for review`: the backend prevents duplicate pending requests. Check the payment-status panel; wait for admin review before submitting another.
 - Invalid plan, amount, payment method, reference, or image errors: refresh checkout instructions and submit a configured plan/method with the exact amount, a non-empty reference, and a valid JPEG/PNG/WebP image. The browser compresses the image to 600 KiB or less before submission.
 - Request too large: the server returns HTTP 413 with a JSON error; choose a smaller screenshot. The app compresses selected images before upload.
-- Temporary Firestore unavailability: retry after a short wait. Persistent errors are logged by the backend; check Firestore permissions and backend logs.
+- Temporary Supabase unavailability or rate limiting: retry after a short wait. Persistent errors are logged by the backend; check Supabase credentials, RLS/schema state, and backend logs.
 - Cannot reach payment service: verify the frontend `VITE_API_URL`, backend deployment/availability, and network connection.
 
 ## Frontend environment (local `frontend/.env` and Vercel)
@@ -92,7 +92,7 @@ Set the existing frontend variables in both Vercel Preview and Production:
 | `VITE_FIREBASE_MESSAGING_SENDER_ID` | Firebase web-app configuration. |
 | `VITE_FIREBASE_APP_ID` | Firebase web-app configuration. |
 
-An administrator can configure Binance Email, Pay ID, and up to 10 wallet/network recipients in **Admin Tools → Binance payment recipients**. These settings are stored in the Firestore `systemConfig/paymentSettings` document and override the backend environment values. When no admin settings document exists, `BINANCE_PAYMENT_EMAIL`, `BINANCE_PAY_ID`, and wallet environment values remain the fallback. The settings editor is admin-only; users receive the resulting instructions through the authenticated `GET /api/payments/config` response, not through Vite environment variables.
+An administrator can configure Binance Email, Pay ID, and up to 10 wallet/network recipients in **Admin Tools → Binance payment recipients**. These settings are stored in the Supabase `system_config` document `paymentSettings` and override the backend environment values. When no admin settings document exists, `BINANCE_PAYMENT_EMAIL`, `BINANCE_PAY_ID`, and wallet environment values remain the fallback. The settings editor is admin-only; users receive the resulting instructions through the authenticated `GET /api/payments/config` response, not through Vite environment variables.
 The default `USDT` option displays an exact USDT amount equal to the USD plan price. If configuring another asset, the UI asks the user/admin to confirm Binance's USD-equivalent quote; no exchange-rate feed is integrated.
 The checkout combines configured Binance and local methods. For MTN MoMo, users confirm the amount in RWF, may open the device dialer using the encoded `tel:` link or copy the USSD code, then attach a receipt and transaction reference. On devices or browsers that do not handle USSD `tel:` links, users can dial the copied code manually.
 
@@ -110,36 +110,36 @@ The checkout combines configured Binance and local methods. For MTN MoMo, users 
 - `GET /api/performance-metrics` — public, no-cache read of the configured Landing Page performance metrics.
 - `GET /api/admin/performance-metrics` — admin-only read of performance metric values and configuration source.
 - `PUT /api/admin/performance-metrics` — admin-only validated save or clear of public performance metric values.
-- `POST /api/payments/submit` — validates plan, method, reference, local `amountEntered`/`currency` and FX metadata when applicable, and a JPEG, PNG, or WebP proof (maximum 600 KiB); stores its Base64 data and MIME type in a pending Firestore `paymentRequests` document. A submitted proof never approves payment automatically.
+- `POST /api/payments/submit` — validates plan, method, reference, local `amountEntered`/`currency` and FX metadata when applicable, and a JPEG, PNG, or WebP proof (maximum 600 KiB); stores its Base64 data and MIME type in a pending Supabase `payment_requests` record. A submitted proof never approves payment automatically.
 - `GET /api/payments/my` — the signed-in user's payment history and subscription status.
 - `GET /api/payments/my/:paymentId/proof` — authenticated owner-only receipt preview.
 - `GET /api/admin/payments?status=all|pending|approved|rejected` — admin-only payment queue.
-- `GET /api/admin/users/:uid/pending-payment` — admin-only details for the user's pending `paymentRequests` document, including its receipt as a Base64 data URL when valid.
+- `GET /api/admin/users/:uid/pending-payment` — admin-only details for the user's pending `payment_requests` record, including its receipt as a Base64 data URL when valid.
 - `PATCH /api/admin/users/:uid/manual-access` — admin-only grant/revoke for free tester access; does not create or alter payment records.
 - `GET /api/admin/payments/:paymentId/proof` — admin-only private proof image.
 - `POST /api/admin/payments/:paymentId/review` — admin-only approve/reject operation.
-- `DELETE /api/admin/users/:uid` — admin-only permanent removal of the Firebase Auth account, user profile and subcollections, and payment requests (including embedded receipt images). Self-deletion and deleting the last active admin are blocked; incomplete cleanup locks the target account and can be retried.
+- `DELETE /api/admin/users/:uid` — admin-only permanent removal of the Firebase Auth account, Supabase user profile and related records, and payment requests (including embedded receipt images). Self-deletion and deleting the last active admin are blocked; incomplete cleanup locks the target account and can be retried.
 
 The Admin overview calculates total revenue from approved payment request documents rather than a stored counter. Deleting a user removes their payment requests, so the refreshed revenue and pending-order totals are recalculated from the remaining records.
 
-Non-admin dashboard, scan, and history access requires both `isApproved === true` and a future `subscriptionExpiresAt`. Admins bypass the subscription gate. Submitting proof never grants access; approval sets the active plan and exact expiry, stacking onto any still-active expiry. Rejection records the admin's reason without granting or extending access. When a regular user's tracked expiry passes, authenticated requests to `/api/me`, `/api/scan`, or `/api/history` set `isApproved: false` and `subscriptionStatus: "expired"` in Firestore. `/api/me` also returns `subscriptionStatus`, `activePlanName`, `subscriptionExpiresAt`, and `remainingDays`.
+Non-admin dashboard, scan, and history access requires both `isApproved === true` and a future `subscriptionExpiresAt`. Admins bypass the subscription gate. Submitting proof never grants access; approval sets the active plan and exact expiry, stacking onto any still-active expiry. Rejection records the admin's reason without granting or extending access. When a regular user's tracked expiry passes, authenticated requests to `/api/me`, `/api/scan`, or `/api/history` set `isApproved: false` and `subscriptionStatus: "expired"` in Supabase. `/api/me` also returns `subscriptionStatus`, `activePlanName`, `subscriptionExpiresAt`, and `remainingDays`.
 
 This strict gate also locks older manually approved non-admin profiles that have no expiry date. Review existing users and approve a paid plan before deployment if they should retain access; do not add a bypass for accounts without an active expiry.
 
 ## Staging verification checklist
 
-Use a staging Firebase project and a test transfer/testnet where possible. Do not send real funds just to test the UI.
+Use a staging Firebase Authentication project and a staging Supabase project, and a test transfer/testnet where possible. Do not send real funds just to test the UI.
 
 1. Deploy the backend without setting `FIREBASE_STORAGE_BUCKET`; verify `GET /api/health` succeeds.
 2. Sign in as a staging admin, open **Admin Tools → Binance payment recipients**, configure at least one recipient (including the exact network for any wallet), and save. Verify `GET /api/admin/payment-config` returns the saved values only to an admin.
 3. Register/sign in as a staging user. Confirm the `1-Month Standard` plan displays **30 days** and **$19.99** and that the configured recipient/network are shown and copyable through `GET /api/payments/config`.
 4. Before approval, verify that the user cannot call `POST /api/scan` successfully.
-5. Submit a test payment reference and proof image. Confirm the user sees `Pending`, Firestore has a `paymentRequests` document with `status: "pending"`, `proofMimeType`, and `proofImageBase64`, and the stored image is no larger than 600 KiB before Base64 encoding.
+5. Submit a test payment reference and proof image. Confirm the user sees `Pending`, Supabase has a `payment_requests` row with `status: "pending"`, `proofMimeType`, and `proofImageBase64`, and the stored image is no larger than 600 KiB before Base64 encoding.
 6. Sign in as an admin. Filter pending requests, inspect the proof and reference, then approve the staging request.
 7. Confirm the payment is `approved`, user `isApproved` is true, `subscriptionStatus` is `active`, `activePlanName` is `1-Month Standard`, `billingStatus` is `active`, and `subscriptionExpiresAt` is about 30 days from approval. Confirm a subscription history entry exists.
 8. Click **Check Approval Status** on the waiting page (or sign in again). Confirm the full dashboard unlocks and `/api/scan` returns its existing `{ "analysis": ... }` response.
 9. Test a separate staging request rejection. Confirm the rejection reason and pending receipt appear on the waiting page and a rejected request can be resubmitted.
-10. In staging only, set an approved user's expiry to the past. Call `/api/me` and verify it returns `subscriptionStatus: "expired"` and Firestore changes `isApproved` to false. Verify `/api/scan` and `/api/history` both return HTTP 403 with `{ "error": "Active subscription required.", "code": "SUBSCRIPTION_REQUIRED" }`.
+10. In staging only, set an approved user's expiry to the past. Call `/api/me` and verify it returns `subscriptionStatus: "expired"` and Supabase updates `isApproved` to false. Verify `/api/scan` and `/api/history` both return HTTP 403 with `{ "error": "Active subscription required.", "code": "SUBSCRIPTION_REQUIRED" }`.
 11. In staging only, set `isApproved: true` but remove `subscriptionExpiresAt`. Confirm the dashboard stays locked and `/api/scan` and `/api/history` return the same `SUBSCRIPTION_REQUIRED` response. Confirm an admin account still bypasses the subscription gate.
 12. Configure the MTN local method and a test RWF suggestion in staging. From an Android/iOS device, confirm the amount modal, try **Open Phone Dialer**, and verify the trailing `#` is preserved; if the device does not open a USSD composer, use **Copy Code** and dial it manually. Do not complete a real transfer for UI testing.
 13. Submit a staging local-payment proof with an amount, currency, and transaction reference. Confirm the user's pending status and Admin payment review both show the MTN method and entered RWF amount, and that scanning access changes only after the admin manually verifies and approves the transfer.

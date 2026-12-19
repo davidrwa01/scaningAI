@@ -3,26 +3,15 @@ const DEFAULT_STALE_IF_ERROR_MS = 5 * 60 * 1000;
 const DEFAULT_ERROR_COOLDOWN_MS = 10_000;
 const DEFAULT_MAX_ENTRIES = 5_000;
 
-export function isFirestoreQuotaError(error) {
+export function isDatabaseRateLimitError(error) {
   if (!error) return false;
   const code = String(error.code ?? "").toUpperCase();
   const message = String(error.message ?? "");
   return (
-    code === "8" ||
     code === "429" ||
-    code === "RESOURCE_EXHAUSTED" ||
-    code.includes("RESOURCE_EXHAUSTED") ||
-    /quota\s*(?:exceeded|limit)|resource\s*exhausted|too many requests/i.test(message)
-  );
-}
-
-export function isFirestoreMissingIndexError(error) {
-  if (!error) return false;
-  const code = String(error.code ?? "").toUpperCase();
-  const message = String(error.message ?? "");
-  return (
-    ((code === "9" || code === "FAILED_PRECONDITION") && /index/i.test(message)) ||
-    /requires an index|missing index/i.test(message)
+    code === "RATE_LIMITED" ||
+    code === "DATABASE_RATE_LIMITED" ||
+    /rate[\s-]*limit|too many requests/i.test(message)
   );
 }
 

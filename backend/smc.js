@@ -88,6 +88,56 @@ function findPivotPoints(candles, pivotLength) {
   );
 }
 
+function findLiquiditySweeps(candles, { pivotLength = 2, lookback = 40 } = {}) {
+  if (!candles.length) return [];
+  const pivots = findPivotPoints(candles, pivotLength);
+  const startIndex = Math.max(0, candles.length - lookback);
+  const sweeps = [];
+  for (const pivot of pivots) {
+    if (pivot.index < startIndex) continue;
+    for (let index = Math.max(pivot.confirmIndex, pivot.index + 1); index < candles.length; index++) {
+      const candle = candles[index];
+      if (pivot.type === "HIGH" && candle.high > pivot.price && candle.close < pivot.price) {
+        sweeps.push({
+          type: "SWEEP_HIGH",
+          direction: "BEARISH",
+          level: pivot.price,
+          pivotTime: pivot.time,
+          index,
+          time: candle.time,
+          close: candle.close,
+        });
+        break;
+      }
+      if (pivot.type === "LOW" && candle.low < pivot.price && candle.close > pivot.price) {
+        sweeps.push({
+          type: "SWEEP_LOW",
+          direction: "BULLISH",
+          level: pivot.price,
+          pivotTime: pivot.time,
+          index,
+          time: candle.time,
+          close: candle.close,
+        });
+        break;
+      }
+    }
+  }
+  return sweeps.sort((left, right) => left.index - right.index);
+}
+
+function sanitizeLiquiditySweep(sweep, precision) {
+  if (!sweep) return null;
+  return {
+    type: sweep.type,
+    direction: sweep.direction,
+    level: roundPrice(sweep.level, precision),
+    pivotTime: sweep.pivotTime,
+    sweptAt: sweep.time,
+    close: roundPrice(sweep.close, precision),
+  };
+}
+
 function replayStructure(candles, pivotLength) {
   const pivots = findPivotPoints(candles, pivotLength);
   const events = [];
@@ -364,9 +414,14 @@ function buildNoSetupResult({ normalized, structure, precision, displaySymbol, s
   const recent = normalized.slice(-20);
   const support = recent.length ? Math.min(...recent.map((candle) => candle.low)) : null;
   const resistance = recent.length ? Math.max(...recent.map((candle) => candle.high)) : null;
+  const sweeps = findLiquiditySweeps(normalized);
+  const liquiditySweep = sanitizeLiquiditySweep(sweeps[sweeps.length - 1], precision);
   const keyLevels = [];
   if (support !== null) keyLevels.push(`Support ${formatPrice(support, precision)}`);
   if (resistance !== null) keyLevels.push(`Resistance ${formatPrice(resistance, precision)}`);
+  if (liquiditySweep) {
+    keyLevels.push(`Liquidity sweep ${liquiditySweep.type === "SWEEP_HIGH" ? "above" : "below"} ${formatPrice(liquiditySweep.level, precision)}`);
+  }
   const smc = {
     orderType: "NO_SETUP",
     structure: structure?.structure || "RANGE",
@@ -383,6 +438,7 @@ function buildNoSetupResult({ normalized, structure, precision, displaySymbol, s
     stopLoss: null,
     takeProfit1: null,
     takeProfit2: null,
+    liquiditySweep,
   };
   return {
     smc,
@@ -401,7 +457,9 @@ function buildNoSetupResult({ normalized, structure, precision, displaySymbol, s
       takeProfit1: "",
       takeProfit2: "",
       keyLevels,
-      patterns: [],
+      patterns: liquiditySweep
+        ? [liquiditySweep.type === "SWEEP_HIGH" ? "Liquidity sweep above highs" : "Liquidity sweep below lows"]
+        : [],
       reasoning: "No confirmed structural break produced a valid order block entry zone beyond the latest close. Wait for a clean BOS or CHoCH before planning a limit setup.",
       smc,
     },
@@ -449,6 +507,8 @@ export function analyzeSmcCandles({ candles, symbol, displaySymbol, resolution, 
   const isBullish = direction === "BULLISH";
   const latestCandle = normalized[normalized.length - 1];
   const latestClose = roundPrice(latestCandle.close, precision);
+  const sweeps = findLiquiditySweeps(normalized);
+  const liquiditySweep = sanitizeLiquiditySweep(sweeps[sweeps.length - 1], precision);
   const orderBlock = findOrderBlock(normalized, activeBreak);
   const fvg = findFairValueGap(normalized, activeBreak, orderBlock);
   const entry = chooseEntryRange({ direction, orderBlock, fvg, latestClose, tick });
@@ -595,6 +655,7 @@ export function analyzeSmcCandles({ candles, symbol, displaySymbol, resolution, 
     stopLoss,
     takeProfit1,
     takeProfit2,
+    liquiditySweep,
   };
 
   const patterns = [];
@@ -605,6 +666,9 @@ export function analyzeSmcCandles({ candles, symbol, displaySymbol, resolution, 
   if (sanitizedEvents.some((event) => event.type === "BOS")) patterns.push("BOS");
   if (sanitizedEvents.some((event) => event.type === "CHoCH")) patterns.push("CHoCH");
   if (entry.source === "OB+FVG") patterns.push("OB + FVG confluence");
+  if (liquiditySweep) {
+    patterns.push(liquiditySweep.type === "SWEEP_HIGH" ? "Liquidity sweep above highs" : "Liquidity sweep below lows");
+  }
 
   const keyLevels = [];
   if (lastBos) keyLevels.push(`BOS ${lastBos.direction} @ ${formatPrice(lastBos.level, precision)}`);
@@ -613,6 +677,9 @@ export function analyzeSmcCandles({ candles, symbol, displaySymbol, resolution, 
   if (fvgResult) {
     keyLevels.push(`FVG ${formatPrice(fvgResult.low, precision)} - ${formatPrice(fvgResult.high, precision)}`);
   }
+  if (liquiditySweep) {
+    keyLevels.push(`Liquidity sweep ${liquiditySweep.type === "SWEEP_HIGH" ? "above" : "below"} ${formatPrice(liquiditySweep.level, precision)}`);
+  }
   keyLevels.push(`Invalidation ${formatPrice(invalidationLevel, precision)}`);
 
   let confidenceScore = 66;
@@ -620,11 +687,15 @@ export function analyzeSmcCandles({ candles, symbol, displaySymbol, resolution, 
   if (choch) confidenceScore += 4;
   if (structure.structure === direction) confidenceScore += 5;
   if (activeBreak.brokenAtIndex >= normalized.length - 15) confidenceScore += 5;
+  if (liquiditySweep && liquiditySweep.direction === direction) confidenceScore += 4;
   confidenceScore = Math.min(confidenceScore, 92);
   const confidenceLabel = confidenceScore >= 80 ? "High" : confidenceScore >= 70 ? "Medium" : "Moderate";
   const confidence = `${confidenceLabel} (${confidenceScore}%)`;
 
   const directionWord = isBullish ? "bullish" : "bearish";
+  const sweepReasoning = liquiditySweep
+    ? ` Liquidity was swept ${liquiditySweep.type === "SWEEP_HIGH" ? "above" : "below"} ${formatPrice(liquiditySweep.level, precision)} and reclaimed at ${formatPrice(liquiditySweep.close, precision)}.`
+    : "";
   const fvgReasoning = fvgResult
     ? entry.source === "OB+FVG"
       ? ` that overlaps the ${formatPrice(fvgResult.low, precision)} - ${formatPrice(fvgResult.high, precision)} fair value gap`
@@ -633,7 +704,7 @@ export function analyzeSmcCandles({ candles, symbol, displaySymbol, resolution, 
   const reasoning = [
     `Price shifted ${directionWord} with ${activeBreak.type === "CHoCH" ? "a CHoCH" : "a BOS"} beyond ${formatPrice(activeBreak.level, precision)} at ${formatPrice(activeBreak.close, precision)}.`,
     `The ${directionWord} order block at ${formatPrice(orderBlockResult.low, precision)} - ${formatPrice(orderBlockResult.high, precision)}${fvgReasoning} gives a ${orderType} entry at ${formatPrice(entryLow, precision)} - ${formatPrice(entryHigh, precision)}.`,
-    `Invalidation is a close ${isBullish ? "below" : "above"} ${formatPrice(invalidationLevel, precision)} before fill; stop loss is ${formatPrice(stopLoss, precision)}, TP1 is ${formatPrice(takeProfit1, precision)} (${riskReward.ratioTp1}R), and TP2 is ${formatPrice(takeProfit2, precision)} (${riskReward.ratioTp2}R).`,
+    `Invalidation is a close ${isBullish ? "below" : "above"} ${formatPrice(invalidationLevel, precision)} before fill; stop loss is ${formatPrice(stopLoss, precision)}, TP1 is ${formatPrice(takeProfit1, precision)} (${riskReward.ratioTp1}R), and TP2 is ${formatPrice(takeProfit2, precision)} (${riskReward.ratioTp2}R).${sweepReasoning}`,
   ].join(" ");
 
   const analysis = {

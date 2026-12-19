@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { sendAdminEmailBatch } from "./emailService.js";
 
-function createFakeFirestore() {
+function createFakeDb() {
   const records = new Map();
   let nextId = 0;
   return {
@@ -37,7 +37,7 @@ function createFakeFirestore() {
 }
 
 test("admin email campaigns send in batches of at most 100 and log every result", async () => {
-  const db = createFakeFirestore();
+  const db = createFakeDb();
   const batchSizes = [];
   const delivery = await sendAdminEmailBatch(db, {
     recipients: Array.from({ length: 101 }, (_, index) => ({
@@ -78,7 +78,7 @@ test("admin email campaigns send in batches of at most 100 and log every result"
 });
 
 test("admin email campaigns log recipient-specific batch validation failures", async () => {
-  const db = createFakeFirestore();
+  const db = createFakeDb();
   const delivery = await sendAdminEmailBatch(db, {
     recipients: [
       { uid: "user-1", email: "one@example.com" },

@@ -1,7 +1,9 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   onAuthStateChanged,
+  getRedirectResult,
   signInWithPopup,
+  signInWithRedirect,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -31,6 +33,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  RefreshCw,
   ScanLine,
   Sparkles,
   Sun,
@@ -50,6 +53,34 @@ const API_URL = (
       (import.meta.env.DEV ? "http://localhost:5000" : "")
 ).replace(/\/+$/, "");
 const PROFILE_SYNC_TIMEOUT_MS = 12_000;
+const SCAN_MAX_ATTEMPTS = 3;
+const SCAN_RETRY_DELAY_MS = 4_000;
+
+function isRetryableScanError(error) {
+  if (!error) return false;
+  if (error.name === "AbortError" || error.name === "TimeoutError") return false;
+  if (error.code === "MARKET_DATA_UNAVAILABLE") return false;
+  if (error.code === "DATABASE_WRITE_UNAVAILABLE" || error.code === "DATABASE_RATE_LIMITED") return false;
+  if (typeof error.code === "string" && error.code.startsWith("auth/")) return false;
+  if (Number.isInteger(error.status)) {
+    return error.status === 502 || error.status === 503 || error.status === 504;
+  }
+  return true;
+}
+
+async function requestScanWithRetry(fbUser, url, options) {
+  let lastError;
+  for (let attempt = 1; attempt <= SCAN_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      return await authenticatedJson(fbUser, url, options);
+    } catch (error) {
+      lastError = error;
+      if (attempt >= SCAN_MAX_ATTEMPTS || !isRetryableScanError(error)) throw error;
+      await new Promise((resolve) => { setTimeout(resolve, SCAN_RETRY_DELAY_MS); });
+    }
+  }
+  throw lastError;
+}
 const LIVE_RESOLUTIONS = [
   { value: "1", label: "1m" },
   { value: "5", label: "5m" },
@@ -260,6 +291,24 @@ export default function App() {
   };
 
   useEffect(() => {
+    let active = true;
+    getRedirectResult(auth)
+      .then(() => {
+        if (!active) return;
+        setAuthError("");
+      })
+      .catch((error) => {
+        if (!active) return;
+        logFrontendError("Google sign-in failed", error);
+        setAuthError(getFriendlyAuthError(error, "google"));
+        setAuthModalOpen(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       authUserUidRef.current = user?.uid || null;
       setFbUser(user);
@@ -405,7 +454,7 @@ export default function App() {
           resolution: requestResolution,
           notes,
         };
-      const data = await authenticatedJson(fbUser, `${API_URL}/api/scan`, {
+      const data = await requestScanWithRetry(fbUser, `${API_URL}/api/scan`, {
         method: "POST",
         body: JSON.stringify(requestBody),
         cache: false,
@@ -431,11 +480,13 @@ export default function App() {
       } else {
         setResult(data.analysis);
       }
-      setProfile((current) => current ? {
-        ...current,
-        scanCount: (Number(current.scanCount) || 0) + 1,
-        lastScanAt: new Date().toISOString(),
-      } : current);
+      if (!data.duplicate) {
+        setProfile((current) => current ? {
+          ...current,
+          scanCount: (Number(current.scanCount) || 0) + 1,
+          lastScanAt: new Date().toISOString(),
+        } : current);
+      }
       invalidateApiCache(`${API_URL}/api/me`);
       invalidateApiCache(`${API_URL}/api/history`);
     } catch (error) {
@@ -534,7 +585,7 @@ export default function App() {
           fbUser,
           `${API_URL}/api/scans/${encodeURIComponent(entryAlertScanId)}/entry-alert`,
           {
-            cache: false,
+            cacheTtlMs: 15_000,
             timeoutMs: 15_000,
           }
         );
@@ -565,7 +616,7 @@ export default function App() {
         }
       }
     };
-    const timer = setInterval(() => { void pollEntryAlert(); }, 20_000);
+    const timer = setInterval(() => { void pollEntryAlert(); }, 60_000);
     void pollEntryAlert();
     return () => {
       cancelled = true;
@@ -610,6 +661,19 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
+      const canFallbackToRedirect =
+        error?.code === "auth/popup-blocked" ||
+        error?.code === "auth/operation-not-supported-in-this-environment";
+      if (canFallbackToRedirect) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectError) {
+          logFrontendError("Google sign-in failed", redirectError);
+          setAuthError(getFriendlyAuthError(redirectError, "google"));
+          return;
+        }
+      }
       logFrontendError("Google sign-in failed", error);
       setAuthError(getFriendlyAuthError(error, "google"));
     } finally {
@@ -826,6 +890,7 @@ export default function App() {
             onClick={() => navigateTo("scanner")}><ScanLine className="icon" /> Chart scanner</button>
           <button className={`sidebar-link ${activeTab === "history" ? "active" : ""}`}
             onClick={() => navigateTo("history")}><History className="icon" /> Scan history</button>
+          <p className="sidebar-label">Account</p>
           <button className={`sidebar-link ${activeTab === "billing" ? "active" : ""}`}
             onClick={() => navigateTo("billing")}><CreditCard className="icon" /> Plans & billing</button>
           {profile.role === "admin" && (
@@ -876,7 +941,7 @@ export default function App() {
                 <p className="muted">Analyze a chart screenshot or live market candles.</p></div>
               <div className="scan-count"><Activity className="icon" /><span><strong className="tabular">{Number(profile.scanCount) || 0}</strong> scans</span></div>
             </div>
-            <div className="scanner-grid">
+            <div className={`scanner-grid${scanMode === "live" ? " scanner-grid-live" : ""}`}>
               <div className="scanner-controls">
                 <div className="scan-mode-toggle" role="group" aria-label="Analysis input mode">
                   <button type="button" className={scanMode === "screenshot" ? "active" : ""}
@@ -999,10 +1064,38 @@ export default function App() {
 
         {activeTab === "history" && (
           <section className="history-page">
-            <div className="page-heading"><div><p className="eyebrow">YOUR ACTIVITY</p><h1>Recent scans</h1></div></div>
+            <div className="page-heading">
+              <div>
+                <p className="eyebrow">YOUR ACTIVITY</p>
+                <h1>Scan history</h1>
+                <p className="muted">Review past chart analyses, setup outcomes, and entry-zone alerts.</p>
+              </div>
+              <div className="page-heading-actions">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => fetchHistory(true)}
+                  disabled={historyLoading}
+                >
+                  {historyLoading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />} Refresh
+                </button>
+                <button type="button" className="button button-primary" onClick={() => navigateTo("scanner")}>
+                  <ScanLine className="icon" /> New scan
+                </button>
+              </div>
+            </div>
             {historyError && <div className="inline-error">{historyError}</div>}
             {outcomeError && <div className="inline-error" role="alert">{outcomeError}</div>}
-            {!history.length && !historyError ? <p className="empty-state">No scans recorded yet.</p> : (
+            {!history.length && !historyError ? (
+              <div className="empty-state-panel panel">
+                <span className="empty-state-icon"><History className="icon" /></span>
+                <strong>No scans yet</strong>
+                <p>Run your first live or screenshot analysis to see entries, outcomes, and alerts here.</p>
+                <button type="button" className="button button-primary" onClick={() => navigateTo("scanner")}>
+                  <ScanLine className="icon" /> Open chart scanner
+                </button>
+              </div>
+            ) : (
               <div className="history-grid">{history.map((item) => (
                 <article className="panel history-card" key={item.id}>
                   <div className="history-card-heading"><strong>{item.symbol} <span className="muted">{item.timeframe}</span></strong>
@@ -1323,6 +1416,7 @@ function AnalysisPanel({
           <LevelBox label="Take profit 3" value={result.takeProfit3} tone="target" />
         )}
       </div>
+      {result.topDown && <TopDownSummary topDown={result.topDown} />}
       {result.smc && <SmcSummary smc={result.smc} />}
       {hasTrackedOutcome && (
         <div className="outcome-panel">
@@ -1496,12 +1590,190 @@ function SmcSummary({ smc }) {
         <span><small>Order block</small><strong className="tabular">{formatZone(smc.orderBlock)}</strong></span>
         <span><small>FVG</small><strong className="tabular">{formatZone(smc.fvg)}</strong></span>
         <span><small>Entry range</small><strong className="tabular">{formatZone(smc.entryRange)}</strong></span>
+        {smc.liquiditySweep && (
+          <span>
+            <small>Liquidity sweep</small>
+            <strong>{smc.liquiditySweep.type === "SWEEP_HIGH" ? "Above" : "Below"} {formatNumber(smc.liquiditySweep.level)}</strong>
+          </span>
+        )}
         <span>
           <small>Risk / reward</small>
           <strong>{riskReward ? `1:${riskReward.ratioTp1} / 1:${riskReward.ratioTp2}` : "—"}</strong>
         </span>
       </div>
       {smc.invalidationRule && <p className="smc-rule">{smc.invalidationRule}</p>}
+    </div>
+  );
+}
+
+function TopDownSummary({ topDown }) {
+  if (!topDown?.layers?.length) return null;
+  const decision = topDown.decision || "WAIT";
+  const tone = decision === "TRADE" ? "bullish" : decision === "NO TRADE" ? "bearish" : "neutral";
+  const score = topDown.score || {};
+  const risk = topDown.risk || {};
+  const aggressive = topDown.aggressiveEntry;
+  const pending = topDown.pendingEntry;
+  const sweep = topDown.liquiditySweep;
+  const news = topDown.newsRisk;
+  const market = topDown.marketContext;
+  const liquidityLevels = topDown.liquidityLevels || [];
+  const formatPrice = (value) => {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? String(Number(numeric.toPrecision(10))) : "—";
+  };
+  const aggressiveRange = aggressive &&
+    Number.isFinite(Number(aggressive.entryLow)) &&
+    Number.isFinite(Number(aggressive.entryHigh))
+    ? `${formatPrice(aggressive.entryLow)} – ${formatPrice(aggressive.entryHigh)}`
+    : "—";
+  return (
+    <div className="top-down-summary">
+      <div className="top-down-heading">
+        <div className="top-down-title">
+          <h3>Top-down analysis</h3>
+          <span className={`signal-badge ${tone}`}>{decision}</span>
+        </div>
+        <span className="top-down-score">
+          {score.passed ?? 0}/{score.total ?? 0} checks · {score.percent ?? 0}% confluence
+        </span>
+      </div>
+      <div className="top-down-timeframes">
+        {(topDown.timeframes || []).map((item) => (
+          <span key={item.resolution} className={item.available === false ? "td-timeframe td-timeframe-missing" : "td-timeframe"}>
+            <small>{item.label}</small>
+            <strong>{item.available === false ? "No data" : item.structure}</strong>
+          </span>
+        ))}
+      </div>
+      {sweep && (
+        <div className="td-sweep-row">
+          <span className={`td-sweep-badge td-sweep-${sweep.direction === "BULLISH" ? "bullish" : "bearish"}`}>
+            {sweep.type === "SWEEP_HIGH" ? "Sweep high" : "Sweep low"}
+          </span>
+          <span>
+            {sweep.label} liquidity swept {sweep.type === "SWEEP_HIGH" ? "above" : "below"}{" "}
+            <strong className="tabular">{formatPrice(sweep.level)}</strong> and reclaimed at{" "}
+            <strong className="tabular">{formatPrice(sweep.close)}</strong>
+            {sweep.nearLevel ? <> near <strong>{sweep.nearLevel}</strong></> : null}.
+          </span>
+        </div>
+      )}
+      {market && (
+        <div className={`td-market-row td-market-${market.session?.quality || "unknown"}`}>
+          <span className="td-market-badge">{market.session?.label || "Session"}</span>
+          <span>{market.session?.summary}</span>
+          {market.volatility?.available ? (
+            <span
+              className={`td-market-vol td-market-vol-${market.volatility.regime}`}
+              title={market.volatility.summary}
+            >
+              ATR {market.volatility.regime} · {market.volatility.percentile}th
+            </span>
+          ) : null}
+        </div>
+      )}
+      {news && (
+        <div className={`td-news-row td-news-${news.status}`}>
+          <span className="td-news-badge">News</span>
+          <span>{news.summary}</span>
+        </div>
+      )}
+      {liquidityLevels.length > 0 && (
+        <div className="td-liquidity">
+          <div className="td-liquidity-heading">
+            <h3>Liquidity map</h3>
+            <span className="td-liquidity-hint">Above = buy-side, below = sell-side</span>
+          </div>
+          <div className="td-liquidity-list">
+            {liquidityLevels.map((level) => (
+              <div key={level.id} className={`td-liquidity-row${level.swept ? " td-liquidity-swept" : ""}`}>
+                <span className={`td-liq-side td-liq-${level.side}`}>{level.side === "above" ? "Above" : "Below"}</span>
+                <strong>{level.label}</strong>
+                <span className="tabular">{formatPrice(level.price)}</span>
+                {level.swept && <span className="td-liq-swept">Swept</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="top-down-layers">
+        {(topDown.layers || []).map((layer) => (
+          <div key={layer.id} className={`td-layer td-layer-${layer.status}`}>
+            <div className="td-layer-heading">
+              <strong>{layer.title}</strong>
+              <span className={`td-layer-status td-status-${layer.status}`}>{layer.status}</span>
+            </div>
+            <small className="td-layer-timeframe">{layer.timeframe}</small>
+            <p>{layer.summary}</p>
+          </div>
+        ))}
+      </div>
+      <div className="top-down-checklist">
+        <h3>Pre-trade checklist</h3>
+        <ul>
+          {(topDown.checklist || []).map((item) => (
+            <li key={item.id} className={item.manual ? "td-check-manual" : item.passed ? "td-check-pass" : "td-check-fail"}>
+              <span aria-hidden="true">{item.manual ? "•" : item.passed ? "✓" : "✕"}</span>
+              <div><strong>{item.label}</strong><small>{item.detail}</small></div>
+            </li>
+          ))}
+        </ul>
+      </div>
+      {decision === "WAIT" && (
+        <div className={`top-down-aggressive ${aggressive ? "td-aggressive-ready" : ""}`}>
+          <div className="top-down-aggressive-heading">
+            <h3>Aggressive entry (5m)</h3>
+            {aggressive && (
+              <span className={`signal-badge ${aggressive.direction === "BULLISH" ? "bullish" : "bearish"}`}>
+                {aggressive.direction} · {aggressive.timeframe}
+              </span>
+            )}
+          </div>
+          {aggressive ? (
+            <>
+              <div className="td-aggressive-levels">
+                <span>Entry zone <strong className="tabular">{aggressiveRange}</strong></span>
+                <span>Stop loss <strong className="tabular">{formatPrice(aggressive.stopLoss)}</strong></span>
+                <span>TP1 <strong className="tabular">{formatPrice(aggressive.takeProfit1)}</strong></span>
+                <span>TP2 <strong className="tabular">{formatPrice(aggressive.takeProfit2)}</strong></span>
+                <span>Risk/reward <strong>1:{aggressive.ratioTp1} / 1:{aggressive.ratioTp2}</strong></span>
+              </div>
+              <p className="td-aggressive-trigger">Trigger: <strong>{aggressive.trigger}</strong></p>
+              <p className="td-aggressive-note">{aggressive.note}</p>
+            </>
+          ) : (
+            <p className="td-aggressive-note muted">{topDown.aggressiveEntryReason || "No aligned 5m trigger yet."}</p>
+          )}
+        </div>
+      )}
+      {pending && pending.source !== "5M_AGGRESSIVE" && (
+        <div className="td-pending">
+          <div className="top-down-aggressive-heading">
+            <h3>Pending entry ({pending.timeframe})</h3>
+            <span className={`signal-badge ${pending.direction === "BULLISH" ? "bullish" : "bearish"}`}>
+              {pending.direction} · {pending.source === "HTF_POI" ? "HTF POI" : "Entry POI"}
+            </span>
+          </div>
+          <div className="td-aggressive-levels">
+            <span>Entry zone <strong className="tabular">{formatPrice(pending.entryLow)} – {formatPrice(pending.entryHigh)}</strong></span>
+            <span>Stop loss <strong className="tabular">{formatPrice(pending.stopLoss)}</strong></span>
+            <span>TP1 <strong className="tabular">{formatPrice(pending.takeProfit1)}</strong></span>
+            <span>TP2 <strong className="tabular">{formatPrice(pending.takeProfit2)}</strong></span>
+            <span>Risk/reward <strong>1:{pending.ratioTp1} / 1:{pending.ratioTp2}</strong></span>
+          </div>
+          <p className="td-pending-note">{pending.note}</p>
+          {pending.invalidationRule && <p className="td-pending-note muted">{pending.invalidationRule}</p>}
+        </div>
+      )}
+      <div className="top-down-risk">
+        <span>Risk per trade <strong>{(risk.perTradeRiskPercent?.min ?? 0.5)}–{(risk.perTradeRiskPercent?.max ?? 1)}%</strong></span>
+        <span>Minimum RR <strong>1:2</strong></span>
+        <span>Breakeven <strong>after TP1</strong></span>
+        {risk.ratioToHtfTarget !== null && risk.ratioToHtfTarget !== undefined && (
+          <span>To HTF target <strong className="tabular">1:{risk.ratioToHtfTarget}</strong></span>
+        )}
+      </div>
     </div>
   );
 }

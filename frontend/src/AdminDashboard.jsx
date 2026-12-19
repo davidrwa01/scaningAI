@@ -23,6 +23,7 @@ import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
 
 const filters = ["All", "Approved", "Pending", "Admins"];
+const ADMIN_USERS_PAGE_SIZE = 100;
 const DEFAULT_EMAIL_SETTINGS = {
   sendWelcomeEmail: false,
   sendAdminRegAlert: false,
@@ -77,6 +78,10 @@ function initials(user) {
 
 export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [users, setUsers] = useState([]);
+  const [userTotal, setUserTotal] = useState(0);
+  const [userNextCursor, setUserNextCursor] = useState("");
+  const [usersHasMore, setUsersHasMore] = useState(false);
+  const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
   const [overview, setOverview] = useState(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState("");
@@ -125,16 +130,49 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setLoadingUsers(true);
     setUserError("");
     try {
-      const data = await authenticatedJson(fbUser, `${apiUrl}/api/admin/users`, {
-        force: force === true,
-        cacheTtlMs: 20_000,
-      });
+      const data = await authenticatedJson(
+        fbUser,
+        `${apiUrl}/api/admin/users?limit=${ADMIN_USERS_PAGE_SIZE}`,
+        {
+          force: force === true,
+          cacheTtlMs: 20_000,
+        }
+      );
       setUsers(Array.isArray(data.users) ? data.users : []);
+      setUserTotal(Number(data.total) || 0);
+      setUserNextCursor(data.nextCursor || "");
+      setUsersHasMore(data.hasMore === true);
     } catch (error) {
       logFrontendError("Failed to fetch admin users", error);
       setUserError(getFriendlyErrorMessage(error, "User accounts could not be loaded. Please try again."));
     } finally {
       setLoadingUsers(false);
+    }
+  };
+
+  const loadMoreUsers = async () => {
+    if (loadingMoreUsers || !userNextCursor) return;
+    setLoadingMoreUsers(true);
+    setUserError("");
+    try {
+      const data = await authenticatedJson(
+        fbUser,
+        `${apiUrl}/api/admin/users?limit=${ADMIN_USERS_PAGE_SIZE}&cursor=${encodeURIComponent(userNextCursor)}`,
+        { cacheTtlMs: 20_000 }
+      );
+      const nextUsers = Array.isArray(data.users) ? data.users : [];
+      setUsers((current) => {
+        const known = new Set(current.map((user) => user.uid));
+        return [...current, ...nextUsers.filter((user) => !known.has(user.uid))];
+      });
+      setUserTotal(Number(data.total) || 0);
+      setUserNextCursor(data.nextCursor || "");
+      setUsersHasMore(data.hasMore === true);
+    } catch (error) {
+      logFrontendError("Failed to load more admin users", error);
+      setUserError(getFriendlyErrorMessage(error, "More user accounts could not be loaded. Please try again."));
+    } finally {
+      setLoadingMoreUsers(false);
     }
   };
 
@@ -946,6 +984,20 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
               ))}
             </div>
             {!filteredUsers.length && <p className="empty-state">No users match this search.</p>}
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "10px", marginTop: "12px" }}>
+              <span className="muted">Showing {users.length} of {userTotal} users</span>
+              {usersHasMore && (
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={loadMoreUsers}
+                  disabled={loadingMoreUsers}
+                >
+                  {loadingMoreUsers ? <Loader2 className="icon spin" /> : null}
+                  {loadingMoreUsers ? "Loading…" : "Load more users"}
+                </button>
+              )}
+            </div>
           </>
         )}
       </section>)}

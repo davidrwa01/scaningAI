@@ -1,15 +1,18 @@
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
-import admin from "firebase-admin";
+import { createHash } from "node:crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 import { Agent, setGlobalDispatcher } from "undici";
-import { auth, db } from "./firebaseAdmin.js";
-import { createTtlCache, isFirestoreMissingIndexError, isFirestoreQuotaError } from "./cache.js";
+import { auth } from "./firebaseAdmin.js";
+import { AggregateField, FieldValue, db } from "./db/supabaseClient.js";
+import { createTtlCache, isDatabaseRateLimitError } from "./cache.js";
 import { customAdminEmail, sendAdminEmailBatch, sendTransactionalEmail } from "./emailService.js";
 import { createEmailNotifications, DEFAULT_EMAIL_SETTINGS, getEmailSettings } from "./emailNotifications.js";
 import { buildEntryAlertRecord, buildScanEntryAlert, createEntryAlertMonitor } from "./entryAlerts.js";
-import { analyzeSmcCandles, buildOutcomeSetup, evaluateSetupOutcome, SMC_OUTCOMES } from "./smc.js";
+import { buildOutcomeSetup, evaluateSetupOutcome, SMC_OUTCOMES } from "./smc.js";
+import { analyzeTopDownCandles } from "./topDown.js";
+import { createEconomicCalendar } from "./economicCalendar.js";
 
 // Prevent premature UND_ERR_HEADERS_TIMEOUT during vision + structured JSON generation
 setGlobalDispatcher(
@@ -53,6 +56,7 @@ app.use(cors({
 app.use(express.json({ limit: "15mb" }));
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+const economicCalendar = createEconomicCalendar({ url: process.env.ECONOMIC_CALENDAR_URL });
 
 const DEFAULT_SUBSCRIPTION_PLANS = [
   { id: "1-month", name: "1-Month Standard", days: 30, priceUsd: 19.99, features: ["Full AI chart scans", "Scan history", "Core market breakdown"] },
@@ -272,6 +276,10 @@ const ADMIN_CACHE_TTL_MS = readEnvMs("ADMIN_CACHE_TTL_MS", 30_000);
 const ADMIN_CACHE_STALE_MS = readEnvMs("ADMIN_CACHE_STALE_MS", 5 * 60 * 1000);
 const PAYMENT_HISTORY_LIMIT = Math.min(Math.max(Number(process.env.PAYMENT_HISTORY_LIMIT) || 25, 1), 100);
 const ADMIN_PAYMENTS_PAGE_SIZE = Math.min(Math.max(Number(process.env.ADMIN_PAYMENTS_PAGE_SIZE) || 50, 1), 200);
+const ADMIN_USERS_PAGE_SIZE = Math.min(Math.max(Number(process.env.ADMIN_USERS_PAGE_SIZE) || 100, 1), 500);
+const ADMIN_OVERVIEW_CACHE_TTL_MS = readEnvMs("ADMIN_OVERVIEW_CACHE_TTL_MS", 60_000);
+const ENTRY_ALERT_CACHE_TTL_MS = readEnvMs("ENTRY_ALERT_CACHE_TTL_MS", 20_000);
+const SCAN_DEDUPE_WINDOW_MS = readEnvMs("SCAN_DEDUPE_WINDOW_MS", 120_000);
 const profileCache = createTtlCache({
   name: "profiles",
   ttlMs: PROFILE_CACHE_TTL_MS,
@@ -296,10 +304,16 @@ const adminDataCache = createTtlCache({
   ttlMs: ADMIN_CACHE_TTL_MS,
   staleIfErrorMs: ADMIN_CACHE_STALE_MS,
   errorCooldownMs: CACHE_ERROR_COOLDOWN_MS,
+  maxEntries: 2_000,
+});
+const entryAlertCache = createTtlCache({
+  name: "entry-alerts",
+  ttlMs: ENTRY_ALERT_CACHE_TTL_MS,
+  staleIfErrorMs: 2 * 60 * 1000,
+  errorCooldownMs: CACHE_ERROR_COOLDOWN_MS,
+  maxEntries: 20_000,
 });
 let usdRwfRateCache = null;
-let paymentStatusOrderIndexMissing = false;
-let userPaymentsOrderIndexMissing = false;
 
 function readEnvMs(name, fallback) {
   const value = Number(process.env[name]);
@@ -308,6 +322,15 @@ function readEnvMs(name, fallback) {
 
 function requestForcesRefresh(req) {
   return req.query?.refresh === "1" || req.get("x-cache-refresh") === "1";
+}
+
+function parseIsoCursor(rawCursor) {
+  const cursor = typeof rawCursor === "string" ? rawCursor.trim() : "";
+  if (!cursor) return { cursor: "" };
+  if (cursor.length > 64 || !Number.isFinite(Date.parse(cursor))) {
+    return { error: "Invalid pagination cursor." };
+  }
+  return { cursor };
 }
 
 function patchCachedProfile(uid, patch) {
@@ -321,11 +344,16 @@ function patchCachedProfile(uid, patch) {
   profileCache.set(uid, next);
 }
 
+function invalidateAdminUsersCache() {
+  adminDataCache.deleteByPrefix("users");
+  adminDataCache.delete("overview");
+}
+
 function invalidatePaymentCaches(uid) {
   if (uid) userDataCache.delete(`payments:${uid}`);
   adminDataCache.deleteByPrefix("payments:");
   adminDataCache.delete("payment-stats");
-  adminDataCache.delete("users");
+  invalidateAdminUsersCache();
   userDataCache.delete("email:no-subscription");
 }
 
@@ -334,19 +362,39 @@ function invalidateUserProfileCaches(uid) {
     profileCache.delete(uid);
     userDataCache.delete(`payments:${uid}`);
   }
-  adminDataCache.delete("users");
+  invalidateAdminUsersCache();
   adminDataCache.delete("payment-stats");
   userDataCache.delete("email:no-subscription");
 }
 
+function isDatabaseUnavailableError(error) {
+  const code = String(error?.code || "").toUpperCase();
+  return (
+    ["DATABASE_NOT_CONFIGURED", "DATABASE_UNAVAILABLE", "DATABASE_SCHEMA_MISSING", "DATABASE_AUTH_ERROR"].includes(code) ||
+    Number(error?.statusCode ?? error?.status) === 503
+  );
+}
+
+function sendDatabaseUnavailable(res, error) {
+  const notConfigured = String(error?.code || "").toUpperCase() === "DATABASE_NOT_CONFIGURED";
+  res.set("Retry-After", "15");
+  return res.status(503).json({
+    error: "The database is temporarily unavailable. Please try again shortly.",
+    code: notConfigured ? "DATABASE_NOT_CONFIGURED" : "DATABASE_UNAVAILABLE",
+  });
+}
+
 function sendRouteError(res, label, error, fallbackMessage, statusCode = 500) {
   console.error(`${label}:`, error.code, error.message);
-  if (isFirestoreQuotaError(error)) {
+  if (isDatabaseRateLimitError(error)) {
     res.set("Retry-After", "15");
     return res.status(503).json({
-      error: "The database is temporarily unavailable because its read quota was reached. Cached data is used when available; please retry shortly.",
-      code: "DATABASE_QUOTA_EXCEEDED",
+      error: "The database is temporarily rate limited. Cached data is used when available; please retry shortly.",
+      code: "DATABASE_RATE_LIMITED",
     });
+  }
+  if (isDatabaseUnavailableError(error)) {
+    return sendDatabaseUnavailable(res, error);
   }
   return res.status(statusCode).json({ error: fallbackMessage });
 }
@@ -917,29 +965,12 @@ function serializePaymentDocument(document) {
 }
 
 async function readUserPaymentRecords(uid) {
-  let snapshot;
-  if (!userPaymentsOrderIndexMissing) {
-    try {
-      snapshot = await db.collection("paymentRequests")
-        .where("userId", "==", uid)
-        .orderBy("createdAt", "desc")
-        .limit(PAYMENT_HISTORY_LIMIT)
-        .select(...PAYMENT_LIST_FIELDS)
-        .get();
-    } catch (error) {
-      if (!isFirestoreMissingIndexError(error)) throw error;
-      userPaymentsOrderIndexMissing = true;
-      console.warn(
-        "Missing composite index (paymentRequests userId + createdAt). Deploy firestore.indexes.json to enable bounded payment-history reads; using the compatibility query for now."
-      );
-    }
-  }
-  if (!snapshot) {
-    snapshot = await db.collection("paymentRequests")
-      .where("userId", "==", uid)
-      .select(...PAYMENT_LIST_FIELDS)
-      .get();
-  }
+  const snapshot = await db.collection("paymentRequests")
+    .where("userId", "==", uid)
+    .orderBy("createdAt", "desc")
+    .limit(PAYMENT_HISTORY_LIMIT)
+    .select(...PAYMENT_LIST_FIELDS)
+    .get();
   return snapshot.docs
     .map(serializePaymentDocument)
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
@@ -968,12 +999,22 @@ async function getScanHistory(uid, { force = false } = {}) {
   return userDataCache.getOrLoad(`history:${uid}`, () => readScanHistory(uid), { force });
 }
 
-async function readAdminUsers() {
-  const snapshot = await db.collection("users")
-    .orderBy("createdAt", "desc")
+async function readAdminUsers({ pageSize = ADMIN_USERS_PAGE_SIZE, cursor = "" } = {}) {
+  let query = db.collection("users").orderBy("createdAt", "desc");
+  if (cursor) query = query.startAfter(cursor);
+  const snapshot = await query
+    .limit(pageSize + 1)
     .select(...ADMIN_USER_FIELDS)
     .get();
-  return snapshot.docs.map((document) => ({ ...document.data(), uid: document.id }));
+  const pageDocs = snapshot.docs.slice(0, pageSize);
+  const users = pageDocs.map((document) => ({ ...document.data(), uid: document.id }));
+  const hasMore = snapshot.size > pageSize;
+  const lastCreatedAt = pageDocs.length ? pageDocs[pageDocs.length - 1].data().createdAt : "";
+  return {
+    users,
+    nextCursor: hasMore && typeof lastCreatedAt === "string" ? lastCreatedAt : "",
+    hasMore,
+  };
 }
 
 function withSubscriptionDisplay(user, now = Date.now()) {
@@ -986,22 +1027,43 @@ function withSubscriptionDisplay(user, now = Date.now()) {
   };
 }
 
-async function getAdminUsers({ force = false } = {}) {
-  return adminDataCache.getOrLoad("users", readAdminUsers, { force });
+async function readAdminUsersCount() {
+  const snapshot = await db.collection("users").count().get();
+  return Number(snapshot.data()?.count) || 0;
+}
+
+async function getAdminUsersCount({ force = false } = {}) {
+  return adminDataCache.getOrLoad("users-count", readAdminUsersCount, { force });
+}
+
+async function getAdminUsers({ pageSize = ADMIN_USERS_PAGE_SIZE, cursor = "", force = false } = {}) {
+  const cacheKey = `users:${pageSize}:${cursor || "first"}`;
+  return adminDataCache.getOrLoad(
+    cacheKey,
+    () => readAdminUsers({ pageSize, cursor }),
+    { force }
+  );
+}
+
+async function readApprovedPaymentRevenue() {
+  const snapshot = await db.collection("paymentRequests")
+    .where("status", "==", "approved")
+    .aggregate({ total: AggregateField.sum("amountUsd") })
+    .get();
+  return Number(snapshot.data()?.total) || 0;
 }
 
 async function readAdminPaymentStats() {
-  const [approvedPaymentsSnapshot, pendingPaymentsSnapshot] = await Promise.all([
-    db.collection("paymentRequests").where("status", "==", "approved").select("amountUsd").get(),
-    db.collection("paymentRequests").where("status", "==", "pending").select("status").get(),
+  const [totalRevenueUsd, pendingSnapshot] = await Promise.all([
+    readApprovedPaymentRevenue(),
+    db.collection("paymentRequests")
+      .where("status", "==", "pending")
+      .count()
+      .get(),
   ]);
-  const totalRevenueUsd = approvedPaymentsSnapshot.docs.reduce((total, document) => {
-    const amountUsd = Number(document.data().amountUsd);
-    return total + (Number.isFinite(amountUsd) && amountUsd > 0 ? amountUsd : 0);
-  }, 0);
   return {
     totalRevenueUsd: Math.round((totalRevenueUsd + Number.EPSILON) * 100) / 100,
-    pendingOrders: pendingPaymentsSnapshot.size,
+    pendingOrders: Number(pendingSnapshot.data()?.count) || 0,
   };
 }
 
@@ -1010,44 +1072,20 @@ async function getAdminPaymentStats({ force = false } = {}) {
 }
 
 async function readAdminPayments({ status, pageSize, cursor }) {
-  let query;
-  let usedCompatibilityQuery = false;
-  if (status === "all") {
-    query = db.collection("paymentRequests").orderBy("createdAt", "desc");
-  } else if (paymentStatusOrderIndexMissing) {
-    query = db.collection("paymentRequests").where("status", "==", status);
-    usedCompatibilityQuery = true;
-  } else {
-    query = db.collection("paymentRequests")
-      .where("status", "==", status)
-      .orderBy("createdAt", "desc");
-  }
-
-  if (!usedCompatibilityQuery && cursor) query = query.startAfter(cursor);
-  query = query.limit(usedCompatibilityQuery ? pageSize : pageSize + 1).select(...PAYMENT_LIST_FIELDS);
-
-  let snapshot;
-  try {
-    snapshot = await query.get();
-  } catch (error) {
-    if (status === "all" || !isFirestoreMissingIndexError(error)) throw error;
-    paymentStatusOrderIndexMissing = true;
-    usedCompatibilityQuery = true;
-    console.warn(
-      "Missing composite index (paymentRequests status + createdAt). Deploy firestore.indexes.json to enable cursor pagination for filtered payment queues."
-    );
-    snapshot = await db.collection("paymentRequests")
-      .where("status", "==", status)
-      .limit(pageSize)
-      .select(...PAYMENT_LIST_FIELDS)
-      .get();
-  }
+  let query = status === "all"
+    ? db.collection("paymentRequests").orderBy("createdAt", "desc")
+    : db.collection("paymentRequests").where("status", "==", status).orderBy("createdAt", "desc");
+  if (cursor) query = query.startAfter(cursor);
+  const snapshot = await query
+    .limit(pageSize + 1)
+    .select(...PAYMENT_LIST_FIELDS)
+    .get();
 
   const pageDocs = snapshot.docs.slice(0, pageSize);
   const payments = pageDocs
     .map(serializePaymentDocument)
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
-  const hasMore = !usedCompatibilityQuery && snapshot.size > pageSize;
+  const hasMore = snapshot.size > pageSize;
   const lastCreatedAt = pageDocs.length ? pageDocs[pageDocs.length - 1].data().createdAt : "";
   return {
     payments,
@@ -1619,6 +1657,26 @@ async function fetchLiveMarketCandles(symbol, resolution, fromUnix, toUnix, { li
   }
 }
 
+async function fetchTopDownTimeframes(symbol, entryResolution, toUnix) {
+  const resolutions = ["D", "240", "60", "5"].filter((resolution) => resolution !== entryResolution);
+  const entries = await Promise.all(resolutions.map(async (resolution) => {
+    const secondsPerBar = MARKET_RESOLUTION_SECONDS[resolution];
+    try {
+      const marketData = await fetchLiveMarketCandles(
+        symbol,
+        resolution,
+        toUnix - secondsPerBar * LIVE_CANDLE_COUNT,
+        toUnix
+      );
+      return [resolution, marketData.candles];
+    } catch (error) {
+      console.warn(`Top-down ${resolution} candles unavailable for ${symbol}: ${error.message}`);
+      return [resolution, null];
+    }
+  }));
+  return Object.fromEntries(entries.filter(([, candles]) => Array.isArray(candles) && candles.length));
+}
+
 async function generateChartAnalysis({ imageBase64, mimeType, notes }) {
   const prompt = [
     "Fast institutional SMC & price-action chart scan for Forex/SyntX.",
@@ -1701,7 +1759,7 @@ async function generateCandleAnalysis({ symbol, displaySymbol, resolution, timef
   return generateAnalysisWithModels([prompt]);
 }
 
-// Middleware 1: Verify Firebase JWT & ensure Firestore user profile exists
+    // Middleware 1: Verify Firebase JWT & ensure Supabase user profile exists
 async function verifyUser(req, res, next) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) {
@@ -1778,7 +1836,7 @@ async function verifyUser(req, res, next) {
       }
 
       if (created) {
-        adminDataCache.delete("users");
+        invalidateAdminUsersCache();
         userDataCache.delete("email:no-subscription");
         void emailNotifications.notifyNewRegistration(loadedProfile).catch((notificationError) => {
           console.error("Could not queue new-registration emails:", notificationError.code, notificationError.message);
@@ -1834,13 +1892,16 @@ async function verifyUser(req, res, next) {
   } catch (err) {
     clearTimeout(profileTimeout);
     if (res.headersSent || res.destroyed) return;
-    console.error("Firestore profile error:", err.code, err.message);
-    if (isFirestoreQuotaError(err)) {
+    console.error("User profile database error:", err.code, err.message);
+    if (isDatabaseRateLimitError(err)) {
       res.set("Retry-After", "15");
       return res.status(503).json({
-        error: "Account profile is temporarily unavailable because the database read quota was reached. Please retry shortly.",
-        code: "DATABASE_QUOTA_EXCEEDED",
+        error: "Account profile is temporarily unavailable because the database is rate limited. Please retry shortly.",
+        code: "DATABASE_RATE_LIMITED",
       });
+    }
+    if (isDatabaseUnavailableError(err)) {
+      return sendDatabaseUnavailable(res, err);
     }
     return res.status(500).json({ error: "Database error while loading profile." });
   }
@@ -1890,7 +1951,10 @@ const entryAlertMonitor = createEntryAlertMonitor({
   normalizeSymbol: normalizeMarketSymbol,
   marketSymbolPattern: MARKET_SYMBOL_PATTERN,
   marketResolutionSeconds: MARKET_RESOLUTION_SECONDS,
-  onAlertResolved: (uid) => userDataCache.delete(`history:${uid}`),
+  onAlertResolved: (uid, alert) => {
+    userDataCache.delete(`history:${uid}`);
+    if (alert?.scanId) entryAlertCache.delete(`${uid}:${alert.scanId}`);
+  },
 });
 
 // Route: Health check
@@ -2033,11 +2097,11 @@ app.get("/api/plans", async (req, res) => {
     res.json({ plans: await getSubscriptionPlans({ force: requestForcesRefresh(req) }) });
   } catch (err) {
     console.error("Public subscription plan read failed:", err.code, err.message);
-    if (isFirestoreQuotaError(err)) {
+    if (isDatabaseRateLimitError(err)) {
       res.set("Retry-After", "15");
       return res.status(503).json({
         error: "Subscription plans are temporarily unavailable. Cached plans are used when available.",
-        code: "DATABASE_QUOTA_EXCEEDED",
+        code: "DATABASE_RATE_LIMITED",
       });
     }
     res.status(503).json({ error: "Subscription plans are temporarily unavailable." });
@@ -2051,7 +2115,7 @@ app.get("/api/performance-metrics", async (req, res) => {
     res.json({ metrics });
   } catch (err) {
     console.error("Public performance metrics read failed:", err.code, err.message);
-    if (isFirestoreQuotaError(err)) {
+    if (isDatabaseRateLimitError(err)) {
       res.set("Retry-After", "15");
       return res.json({ metrics: DEFAULT_PERFORMANCE_METRICS, degraded: true });
     }
@@ -2095,12 +2159,13 @@ app.put("/api/admin/payment-config", verifyUser, requireAdmin, async (req, res) 
     const settings = normalizePaymentSettings(req.body);
     await db.collection(PAYMENT_SETTINGS_COLLECTION).doc(PAYMENT_SETTINGS_DOCUMENT).set({
       ...settings,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
       updatedBy: req.userProfile.uid,
     });
     configCache.delete("payment-config");
     res.json({ ok: true, settings, source: "admin" });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("Admin payment configuration save failed:", err.message);
     const clientError = /must be|too long|valid|needs both|no more than|invalid/i.test(err.message);
     res.status(clientError ? 400 : 500).json({
@@ -2113,6 +2178,7 @@ app.get("/api/admin/email-settings", verifyUser, requireAdmin, async (_req, res)
   try {
     res.json({ settings: await getEmailSettings(db) });
   } catch (error) {
+    if (isDatabaseUnavailableError(error)) return sendDatabaseUnavailable(res, error);
     console.error("Admin email settings read failed:", error.code, error.message);
     res.status(500).json({ error: "Could not load email automation settings." });
   }
@@ -2132,6 +2198,7 @@ app.post("/api/admin/email-settings", verifyUser, requireAdmin, async (req, res)
     await db.collection("settings").doc("emailConfig").set(normalizedSettings);
     res.json({ ok: true, settings: normalizedSettings });
   } catch (error) {
+    if (isDatabaseUnavailableError(error)) return sendDatabaseUnavailable(res, error);
     console.error("Admin email settings save failed:", error.code, error.message);
     res.status(500).json({ error: "Could not save email automation settings." });
   }
@@ -2274,7 +2341,7 @@ app.post("/api/payments/submit", verifyUser, async (req, res) => {
     };
 
     const userRef = db.collection("users").doc(req.userProfile.uid);
-    failureStage = "Firestore transaction";
+    failureStage = "database transaction";
     await db.runTransaction(async (transaction) => {
       const userSnap = await transaction.get(userRef);
       if (!userSnap.exists) {
@@ -2325,14 +2392,15 @@ app.post("/api/payments/submit", verifyUser, async (req, res) => {
       },
     });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
     const errorCode = String(err.code || "").toUpperCase();
     const errorMessage = String(err.message || "");
-    const numericCode = Number(err.code);
-    const permissionDenied = numericCode === 7 || numericCode === 403 ||
-      errorCode.includes("PERMISSION") || /permission denied/i.test(errorMessage);
+    const numericCode = Number(err.statusCode ?? err.status ?? err.code);
+    const permissionDenied = errorCode === "DATABASE_AUTH_ERROR" ||
+      numericCode === 403 || errorCode.includes("PERMISSION") || /permission denied/i.test(errorMessage);
     const temporaryFailure = [429, 500, 502, 503, 504].includes(numericCode) ||
-      ["ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT",
+      ["DATABASE_UNAVAILABLE", "ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT",
         "UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL"].some((code) => errorCode.includes(code));
 
     console.error("Payment submission error:", {
@@ -2341,10 +2409,10 @@ app.post("/api/payments/submit", verifyUser, async (req, res) => {
       message: err.message,
     });
 
-    if (failureStage === "Firestore transaction") {
+    if (failureStage === "database transaction") {
       if (permissionDenied) {
         return res.status(500).json({
-          error: "The payment request could not be saved. Ask the administrator to check backend Firestore permissions.",
+          error: "The payment request could not be saved. Ask the administrator to check the backend Supabase database configuration.",
         });
       }
       if (temporaryFailure) {
@@ -2397,18 +2465,100 @@ app.get("/api/payments/my/:paymentId/proof", verifyUser, async (req, res) => {
     res.set("X-Content-Type-Options", "nosniff");
     res.send(proof.buffer);
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("Payment proof error:", err.code, err.message);
     res.status(500).json({ error: "Failed to load payment proof." });
   }
 });
 
 // Route: Analyze Forex Chart (Protected by verifyUser + requireActiveSubscription)
+const scanDedupeEntries = new Map();
+const DATABASE_WRITE_TIMEOUT_MS = 20_000;
+const DATABASE_WRITE_COOLDOWN_MS = 60_000;
+let databaseWritesBlockedUntil = 0;
+
+function getDatabaseWriteUnavailableError() {
+  const error = new Error(
+    "Database writes are temporarily unavailable. Please try again in a minute."
+  );
+  error.status = 503;
+  error.code = "DATABASE_WRITE_UNAVAILABLE";
+  return error;
+}
+
+function isDatabaseWriteBlocked() {
+  return Date.now() < databaseWritesBlockedUntil;
+}
+
+async function commitDatabaseWrites(operation) {
+  if (isDatabaseWriteBlocked()) throw getDatabaseWriteUnavailableError();
+  let timer;
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          databaseWritesBlockedUntil = Date.now() + DATABASE_WRITE_COOLDOWN_MS;
+          reject(getDatabaseWriteUnavailableError());
+        }, DATABASE_WRITE_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (error) {
+    if (isDatabaseRateLimitError(error)) {
+      databaseWritesBlockedUntil = Date.now() + DATABASE_WRITE_COOLDOWN_MS;
+      throw getDatabaseWriteUnavailableError();
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function pruneScanDedupe(now) {
+  for (const [key, entry] of scanDedupeEntries) {
+    if (entry.expiresAt <= now) scanDedupeEntries.delete(key);
+  }
+  while (scanDedupeEntries.size > 500) {
+    const oldestKey = scanDedupeEntries.keys().next().value;
+    if (oldestKey === undefined) break;
+    scanDedupeEntries.delete(oldestKey);
+  }
+}
+
+function runDedupedScanRequest(key, execute) {
+  const now = Date.now();
+  pruneScanDedupe(now);
+  const existing = scanDedupeEntries.get(key);
+  if (existing) {
+    return existing.promise.then((payload) => ({ ...payload, duplicate: true }));
+  }
+  const entry = { expiresAt: now + SCAN_DEDUPE_WINDOW_MS, promise: null };
+  const promise = execute()
+    .then((payload) => {
+      entry.expiresAt = Date.now() + SCAN_DEDUPE_WINDOW_MS;
+      return payload;
+    })
+    .catch((error) => {
+      if (scanDedupeEntries.get(key) === entry) scanDedupeEntries.delete(key);
+      throw error;
+    });
+  entry.promise = promise;
+  scanDedupeEntries.set(key, entry);
+  return promise;
+}
+
 app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) => {
   try {
+    if (isDatabaseWriteBlocked()) {
+      return res.status(503).json({
+        error: getDatabaseWriteUnavailableError().message,
+        code: "DATABASE_WRITE_UNAVAILABLE",
+      });
+    }
     const { mode = "screenshot", imageBase64, mimeType, notes, symbol, resolution } = req.body || {};
-    let candles;
-    let analysis;
-    let liveMarketMeta = null;
+    let normalizedSymbol = "";
+    let scanDedupeKey = "";
+
     if (mode === "screenshot") {
       if (
         typeof imageBase64 !== "string" ||
@@ -2430,154 +2580,185 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
       ) {
         return res.status(400).json({ error: "Chart image data does not match the selected image type or exceeds 8 MB." });
       }
-      analysis = await generateChartAnalysis({ imageBase64, mimeType, notes });
+      const imageDigest = createHash("sha256")
+        .update(mimeType)
+        .update("\n")
+        .update(imageBase64)
+        .update("\n")
+        .update(String(notes || "").trim())
+        .digest("hex");
+      scanDedupeKey = `screenshot:${req.userProfile.uid}:${imageDigest}`;
     } else if (mode === "live") {
-      const normalizedSymbol = normalizeMarketSymbol(symbol);
+      normalizedSymbol = normalizeMarketSymbol(symbol);
       if (!MARKET_SYMBOL_PATTERN.test(normalizedSymbol)) {
         return res.status(400).json({ error: "Choose a valid market symbol, such as EUR/USD." });
       }
       if (typeof resolution !== "string" || !MARKET_RESOLUTIONS.has(resolution)) {
         return res.status(400).json({ error: "Provide a valid timeframe resolution." });
       }
-
-      const secondsPerBar = MARKET_RESOLUTION_SECONDS[resolution];
-      const toUnix = Math.floor(Date.now() / 1000);
-      const fromUnix = toUnix - secondsPerBar * LIVE_CANDLE_COUNT;
-      const marketData = await fetchLiveMarketCandles(normalizedSymbol, resolution, fromUnix, toUnix);
-      candles = marketData.candles;
-      const displaySymbol = formatMarketDisplay(normalizedSymbol);
-      const timeframeLabel = formatResolutionLabel(resolution);
-      const smcResult = analyzeSmcCandles({
-        candles,
-        symbol: normalizedSymbol,
-        displaySymbol,
-        resolution,
-        timeframeLabel,
-      });
-      analysis = smcResult.analysis;
-      liveMarketMeta = {
-        symbol: normalizedSymbol,
-        displaySymbol,
-        resolution,
-        provider: marketData.provider,
-        smc: smcResult.smc,
-      };
+      scanDedupeKey = `live:${req.userProfile.uid}:${normalizedSymbol}:${resolution}`;
     } else {
       return res.status(400).json({ error: "Invalid analysis mode." });
     }
 
-    const userRef = db.collection("users").doc(req.userProfile.uid);
-    const scanRef = userRef.collection("scans").doc();
-    const scanCreatedAt = new Date().toISOString();
-    let entryAlertRef = null;
-    let entryAlertRecord = null;
-    let entryAlertSummary = null;
+    const payload = await runDedupedScanRequest(scanDedupeKey, async () => {
+      let candles;
+      let analysis;
+      let liveMarketMeta = null;
 
-    if (mode === "live" && liveMarketMeta) {
-      const setup = buildOutcomeSetup({ ...analysis, mode: "live" });
-      if (setup) {
-        const userEmail = typeof req.userProfile.email === "string" ? req.userProfile.email.trim() : "";
-        const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(userEmail);
-        if (hasValidEmail) {
-          entryAlertRef = db.collection("entryAlerts").doc();
-          const alertScan = {
-            ...analysis,
-            ...liveMarketMeta,
-            createdAt: scanCreatedAt,
-          };
-          entryAlertRecord = buildEntryAlertRecord({
-            userId: req.userProfile.uid,
-            userEmail,
-            displayName: req.userProfile.displayName || userEmail.split("@")[0] || "Trader",
-            scanId: scanRef.id,
-            scan: alertScan,
-            setup,
-            now: new Date(scanCreatedAt),
-          });
-          entryAlertSummary = buildScanEntryAlert({
-            alertId: entryAlertRef.id,
-            setup,
-            status: "watching",
-            reason: "Watching for price to enter the entry zone. An email alert will be sent when price arrives.",
-            now: scanCreatedAt,
-            emailStatus: "pending",
-          });
-        } else {
-          entryAlertSummary = buildScanEntryAlert({
-            setup,
-            status: "unavailable",
-            reason: "Add an email address to your account to receive entry-zone alerts.",
-            now: scanCreatedAt,
-            emailStatus: "not_sent",
-          });
+      if (mode === "screenshot") {
+        analysis = await generateChartAnalysis({ imageBase64, mimeType, notes });
+      } else {
+        const secondsPerBar = MARKET_RESOLUTION_SECONDS[resolution];
+        const toUnix = Math.floor(Date.now() / 1000);
+        const fromUnix = toUnix - secondsPerBar * LIVE_CANDLE_COUNT;
+        const [marketData, htfTimeframes, newsRisk] = await Promise.all([
+          fetchLiveMarketCandles(normalizedSymbol, resolution, fromUnix, toUnix),
+          fetchTopDownTimeframes(normalizedSymbol, resolution, toUnix),
+          economicCalendar.getNewsRiskForSymbol(normalizedSymbol),
+        ]);
+        candles = marketData.candles;
+        const displaySymbol = formatMarketDisplay(normalizedSymbol);
+        const topDownResult = analyzeTopDownCandles({
+          timeframes: { ...htfTimeframes, [resolution]: candles },
+          symbol: normalizedSymbol,
+          displaySymbol,
+          entryResolution: resolution,
+          resolutionLabels: MARKET_RESOLUTION_LABELS,
+          newsRisk,
+        });
+        analysis = topDownResult.analysis;
+        liveMarketMeta = {
+          symbol: normalizedSymbol,
+          displaySymbol,
+          resolution,
+          provider: marketData.provider,
+          smc: topDownResult.smc,
+        };
+      }
+
+      const userRef = db.collection("users").doc(req.userProfile.uid);
+      const scanRef = userRef.collection("scans").doc();
+      const scanCreatedAt = new Date().toISOString();
+      let entryAlertRef = null;
+      let entryAlertRecord = null;
+      let entryAlertSummary = null;
+
+      if (mode === "live" && liveMarketMeta) {
+        const setup = buildOutcomeSetup({ ...analysis, mode: "live" });
+        if (setup) {
+          const userEmail = typeof req.userProfile.email === "string" ? req.userProfile.email.trim() : "";
+          const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(userEmail);
+          if (hasValidEmail) {
+            entryAlertRef = db.collection("entryAlerts").doc();
+            const alertScan = {
+              ...analysis,
+              ...liveMarketMeta,
+              createdAt: scanCreatedAt,
+            };
+            entryAlertRecord = buildEntryAlertRecord({
+              userId: req.userProfile.uid,
+              userEmail,
+              displayName: req.userProfile.displayName || userEmail.split("@")[0] || "Trader",
+              scanId: scanRef.id,
+              scan: alertScan,
+              setup,
+              now: new Date(scanCreatedAt),
+            });
+            entryAlertSummary = buildScanEntryAlert({
+              alertId: entryAlertRef.id,
+              setup,
+              status: "watching",
+              reason: "Watching for price to enter the entry zone. An email alert will be sent when price arrives.",
+              now: scanCreatedAt,
+              emailStatus: "pending",
+            });
+          } else {
+            entryAlertSummary = buildScanEntryAlert({
+              setup,
+              status: "unavailable",
+              reason: "Add an email address to your account to receive entry-zone alerts.",
+              now: scanCreatedAt,
+              emailStatus: "not_sent",
+            });
+          }
         }
       }
-    }
 
-    const scanRecord = {
-      ...analysis,
-      mode,
-      createdAt: scanCreatedAt,
-      ...(mode === "live" && liveMarketMeta ? {
-        resolution: liveMarketMeta.resolution,
-        marketSymbol: liveMarketMeta.symbol,
-        displaySymbol: liveMarketMeta.displaySymbol,
-        provider: liveMarketMeta.provider,
-        outcome: "PENDING",
-        outcomeCheckedAt: null,
-        outcomeReason: "Awaiting price action after the scan.",
-        entryAlert: entryAlertSummary,
-      } : {}),
-    };
-    if (entryAlertRef && entryAlertRecord) {
-      const scanBatch = db.batch();
-      scanBatch.update(userRef, {
-        scanCount: admin.firestore.FieldValue.increment(1),
+      const scanRecord = {
+        ...analysis,
+        mode,
+        createdAt: scanCreatedAt,
+        ...(mode === "live" && liveMarketMeta ? {
+          resolution: liveMarketMeta.resolution,
+          marketSymbol: liveMarketMeta.symbol,
+          displaySymbol: liveMarketMeta.displaySymbol,
+          provider: liveMarketMeta.provider,
+          outcome: "PENDING",
+          outcomeCheckedAt: null,
+          outcomeReason: "Awaiting price action after the scan.",
+          entryAlert: entryAlertSummary,
+        } : {}),
+      };
+      if (entryAlertRef && entryAlertRecord) {
+        const scanBatch = db.batch();
+        scanBatch.update(userRef, {
+          scanCount: FieldValue.increment(1),
+          lastScanAt: scanCreatedAt,
+        });
+        scanBatch.set(scanRef, scanRecord);
+        scanBatch.set(entryAlertRef, entryAlertRecord);
+        await commitDatabaseWrites(() => scanBatch.commit());
+        entryAlertMonitor.enqueue({ id: entryAlertRef.id, ...entryAlertRecord });
+      } else {
+        await commitDatabaseWrites(() => Promise.all([
+          userRef.update({
+            scanCount: FieldValue.increment(1),
+            lastScanAt: scanCreatedAt,
+          }),
+          scanRef.set(scanRecord),
+        ]));
+      }
+      patchCachedProfile(req.userProfile.uid, {
+        scanCount: (Number(req.userProfile.scanCount) || 0) + 1,
         lastScanAt: scanCreatedAt,
       });
-      scanBatch.set(scanRef, scanRecord);
-      scanBatch.set(entryAlertRef, entryAlertRecord);
-      await scanBatch.commit();
-    } else {
-      await Promise.all([
-        userRef.update({
-          scanCount: admin.firestore.FieldValue.increment(1),
-          lastScanAt: scanCreatedAt,
-        }),
-        scanRef.set(scanRecord),
-      ]);
-    }
-    patchCachedProfile(req.userProfile.uid, {
-      scanCount: (Number(req.userProfile.scanCount) || 0) + 1,
-      lastScanAt: scanCreatedAt,
-    });
-    userDataCache.delete(`history:${req.userProfile.uid}`);
+      userDataCache.delete(`history:${req.userProfile.uid}`);
 
-    if (mode === "live" && liveMarketMeta) {
-      res.json({
-        analysis,
-        smc: liveMarketMeta.smc,
-        candles,
-        symbol: liveMarketMeta.symbol,
-        displaySymbol: liveMarketMeta.displaySymbol,
-        resolution,
-        provider: liveMarketMeta.provider,
-        scanId: scanRef.id,
-        outcome: "PENDING",
-        outcomeReason: scanRecord.outcomeReason,
-        outcomeCheckedAt: null,
-        entryAlert: entryAlertSummary,
-      });
-    } else {
-      res.json({ analysis });
-    }
+      if (mode === "live" && liveMarketMeta) {
+        return {
+          analysis,
+          smc: liveMarketMeta.smc,
+          candles,
+          symbol: liveMarketMeta.symbol,
+          displaySymbol: liveMarketMeta.displaySymbol,
+          resolution,
+          provider: liveMarketMeta.provider,
+          scanId: scanRef.id,
+          outcome: "PENDING",
+          outcomeReason: scanRecord.outcomeReason,
+          outcomeCheckedAt: null,
+          entryAlert: entryAlertSummary,
+        };
+      }
+      return { analysis };
+    });
+
+    res.json(payload);
   } catch (err) {
     console.error("Scan error:", err);
+    if (isDatabaseUnavailableError(err)) {
+      return sendDatabaseUnavailable(res, err);
+    }
     if (err?.status === 400) {
       return res.status(400).json({ error: err.message });
     }
     if (err?.code === "MARKET_DATA_UNAVAILABLE") {
       return res.status(502).json({ error: err.message, code: err.code });
+    }
+    if (err?.code === "DATABASE_WRITE_UNAVAILABLE" || isDatabaseRateLimitError(err)) {
+      const writeError = getDatabaseWriteUnavailableError();
+      return res.status(503).json({ error: writeError.message, code: writeError.code });
     }
     if (err?.status === 502 || err?.statusCode === 502) {
       return res.status(502).json({ error: err.message });
@@ -2603,6 +2784,12 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
 // Route: Check a live scan's setup outcome against fresh candles
 app.post("/api/scans/:scanId/check-outcome", verifyUser, requireActiveSubscription, async (req, res) => {
   try {
+    if (isDatabaseWriteBlocked()) {
+      return res.status(503).json({
+        error: getDatabaseWriteUnavailableError().message,
+        code: "DATABASE_WRITE_UNAVAILABLE",
+      });
+    }
     const scanId = typeof req.params.scanId === "string" ? req.params.scanId.trim() : "";
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(scanId)) {
       return res.status(400).json({ error: "Provide a valid scan ID." });
@@ -2652,7 +2839,7 @@ app.post("/api/scans/:scanId/check-outcome", verifyUser, requireActiveSubscripti
 
     if (nowSec - createdSec < barSeconds && scan.outcome !== "TP1_HIT") {
       const outcomeReason = "Waiting for the first completed candle after the scan.";
-      await scanRef.update({ outcome: "PENDING", outcomeReason, outcomeCheckedAt });
+      await commitDatabaseWrites(() => scanRef.update({ outcome: "PENDING", outcomeReason, outcomeCheckedAt }));
       userDataCache.delete(`history:${req.userProfile.uid}`);
       const updatedScan = { ...scan, outcome: "PENDING", outcomeReason, outcomeCheckedAt };
       res.set("Cache-Control", "private, no-store");
@@ -2685,7 +2872,7 @@ app.post("/api/scans/:scanId/check-outcome", verifyUser, requireActiveSubscripti
       outcomeReason = scan.outcomeReason || "TP1 was already reached; awaiting TP2 or stop loss.";
     }
 
-    await scanRef.update({ outcome, outcomeReason, outcomeCheckedAt });
+    await commitDatabaseWrites(() => scanRef.update({ outcome, outcomeReason, outcomeCheckedAt }));
     userDataCache.delete(`history:${req.userProfile.uid}`);
     const updatedScan = { ...scan, outcome, outcomeReason, outcomeCheckedAt };
     res.set("Cache-Control", "private, no-store");
@@ -2696,6 +2883,10 @@ app.post("/api/scans/:scanId/check-outcome", verifyUser, requireActiveSubscripti
     }
     if (err?.code === "MARKET_DATA_UNAVAILABLE" || err?.status === 502) {
       return res.status(502).json({ error: err.message, code: err.code });
+    }
+    if (err?.code === "DATABASE_WRITE_UNAVAILABLE" || isDatabaseRateLimitError(err)) {
+      const writeError = getDatabaseWriteUnavailableError();
+      return res.status(503).json({ error: writeError.message, code: writeError.code });
     }
     sendRouteError(res, "Scan outcome check error", err, "Could not check the setup outcome. Please try again.");
   }
@@ -2708,21 +2899,26 @@ app.get("/api/scans/:scanId/entry-alert", verifyUser, requireActiveSubscription,
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(scanId)) {
       return res.status(400).json({ error: "Provide a valid scan ID." });
     }
-    const snapshot = await db
-      .collection("users")
-      .doc(req.userProfile.uid)
-      .collection("scans")
-      .doc(scanId)
-      .get();
-    if (!snapshot.exists) {
-      return res.status(404).json({ error: "Scan not found." });
-    }
-    const scan = snapshot.data() || {};
-    if (scan.mode !== "live") {
+    const uid = req.userProfile.uid;
+    const result = await entryAlertCache.getOrLoad(`${uid}:${scanId}`, async () => {
+      const snapshot = await db
+        .collection("users")
+        .doc(uid)
+        .collection("scans")
+        .doc(scanId)
+        .get();
+      if (!snapshot.exists) return { status: 404 };
+      const scan = snapshot.data() || {};
+      if (scan.mode !== "live") return { status: 400 };
+      return { status: 200, entryAlert: scan.entryAlert || null };
+    }, { force: requestForcesRefresh(req) });
+
+    if (result.status === 404) return res.status(404).json({ error: "Scan not found." });
+    if (result.status === 400) {
       return res.status(400).json({ error: "Only live market scans can have entry alerts." });
     }
-    res.set("Cache-Control", "private, no-store");
-    res.json({ scanId, entryAlert: scan.entryAlert || null });
+    res.set("Cache-Control", "private, max-age=10");
+    res.json({ scanId, entryAlert: result.entryAlert });
   } catch (err) {
     sendRouteError(res, "Scan entry alert read error", err, "Could not load the entry-zone alert status.");
   }
@@ -2743,42 +2939,72 @@ app.get("/api/history", verifyUser, requireActiveSubscription, async (req, res) 
 
 // ==================== ADMIN ROUTES ====================
 
+async function readAdminSubscriberCounts(nowIso) {
+  const [paidSnapshot, manualSnapshot, pendingSnapshot] = await Promise.all([
+    db.collection("users")
+      .where("role", "==", "user")
+      .where("isApproved", "==", true)
+      .where("subscriptionExpiresAt", ">", nowIso)
+      .count()
+      .get(),
+    db.collection("users")
+      .where("role", "==", "user")
+      .where("isApproved", "==", true)
+      .where("manualAccess", "==", true)
+      .count()
+      .get(),
+    db.collection("users")
+      .where("role", "==", "user")
+      .where("billingStatus", "==", "pending_verification")
+      .count()
+      .get(),
+  ]);
+  return {
+    activeSubscribers: (Number(paidSnapshot.data()?.count) || 0) + (Number(manualSnapshot.data()?.count) || 0),
+    pendingApprovals: Number(pendingSnapshot.data()?.count) || 0,
+  };
+}
+
+async function readAdminOverview(now = Date.now()) {
+  const nowIso = new Date(now).toISOString();
+  const dayAgoIso = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+  const [
+    registeredSnapshot,
+    activeScansSnapshot,
+    scanTotalsSnapshot,
+    subscriberCounts,
+    paymentStats,
+  ] = await Promise.all([
+    db.collection("users").count().get(),
+    db.collection("users").where("lastScanAt", ">=", dayAgoIso).count().get(),
+    db.collection("users").aggregate({ total: AggregateField.sum("scanCount") }).get(),
+    readAdminSubscriberCounts(nowIso),
+    getAdminPaymentStats(),
+  ]);
+
+  return {
+    totalRevenueUsd: paymentStats.totalRevenueUsd,
+    pendingOrders: paymentStats.pendingOrders,
+    activeSubscribers: subscriberCounts.activeSubscribers,
+    platform: {
+      registeredUsers: Number(registeredSnapshot.data()?.count) || 0,
+      activeSubscriptions: subscriberCounts.activeSubscribers,
+      pendingApprovals: subscriberCounts.pendingApprovals,
+      aiChartScans: Number(scanTotalsSnapshot.data()?.total) || 0,
+      activeScansToday: Number(activeScansSnapshot.data()?.count) || 0,
+    },
+  };
+}
+
 app.get("/api/admin/overview", verifyUser, requireAdmin, async (req, res) => {
   try {
-    const force = requestForcesRefresh(req);
-    const [users, paymentStats] = await Promise.all([
-      getAdminUsers({ force }),
-      getAdminPaymentStats({ force }),
-    ]);
-    const now = Date.now();
-    const activeSubscribers = users.filter((user) =>
-      user.role === "user" && hasActiveSubscription(user, now)
-    ).length;
-    const activeScansToday = users.filter((user) => {
-      const lastScanAt = getExpiryTimestamp(user.lastScanAt);
-      return lastScanAt !== null && lastScanAt >= now - 24 * 60 * 60 * 1000 && lastScanAt <= now;
-    }).length;
-    const totalAiScans = users.reduce((total, user) => {
-      const scanCount = Number(user.scanCount);
-      return total + (Number.isFinite(scanCount) && scanCount > 0 ? scanCount : 0);
-    }, 0);
-    const pendingApprovals = users.filter((user) =>
-      user.role === "user" && getSubscriptionStatus(user, now) === "pending_approval"
-    ).length;
-
+    const overview = await adminDataCache.getOrLoad(
+      "overview",
+      () => readAdminOverview(),
+      { force: requestForcesRefresh(req), ttlMs: ADMIN_OVERVIEW_CACHE_TTL_MS }
+    );
     res.set("Cache-Control", "private, max-age=15");
-    res.json({
-      totalRevenueUsd: paymentStats.totalRevenueUsd,
-      pendingOrders: paymentStats.pendingOrders,
-      activeSubscribers,
-      platform: {
-        registeredUsers: users.length,
-        activeSubscriptions: activeSubscribers,
-        pendingApprovals,
-        aiChartScans: totalAiScans,
-        activeScansToday,
-      },
-    });
+    res.json(overview);
   } catch (err) {
     sendRouteError(res, "Admin overview error", err, "Failed to load dashboard metrics.");
   }
@@ -2816,7 +3042,7 @@ app.put("/api/admin/subscription-plans", verifyUser, requireAdmin, async (req, r
         enabled,
         features,
       })),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
       updatedBy: req.userProfile.uid,
     });
     configCache.delete("subscription-plans");
@@ -2851,7 +3077,7 @@ app.put("/api/admin/performance-metrics", verifyUser, requireAdmin, async (req, 
   try {
     await db.collection(PAYMENT_SETTINGS_COLLECTION).doc(PERFORMANCE_METRICS_DOCUMENT).set({
       ...metrics,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
       updatedBy: req.userProfile.uid,
     });
     configCache.delete("performance-metrics");
@@ -2872,12 +3098,13 @@ app.get("/api/admin/payments", verifyUser, requireAdmin, async (req, res) => {
     const pageSize = Number.isInteger(requestedLimit)
       ? Math.min(Math.max(requestedLimit, 1), 100)
       : ADMIN_PAYMENTS_PAGE_SIZE;
-    const cursor = typeof req.query.cursor === "string" ? req.query.cursor.trim() : "";
+    const parsedCursor = parseIsoCursor(req.query.cursor);
+    if (parsedCursor.error) return res.status(400).json({ error: parsedCursor.error });
 
     const { payments, nextCursor, hasMore } = await getAdminPayments({
       status: filter,
       pageSize,
-      cursor,
+      cursor: parsedCursor.cursor,
       force: requestForcesRefresh(req),
     });
     res.set("Cache-Control", "private, max-age=10");
@@ -2906,25 +3133,12 @@ app.get("/api/admin/users/:uid/pending-payment", verifyUser, requireAdmin, async
     }
 
     if (!payment) {
-      let pendingSnapshot;
-      try {
-        pendingSnapshot = await db.collection("paymentRequests")
-          .where("userId", "==", uid)
-          .where("status", "==", "pending")
-          .orderBy("createdAt", "desc")
-          .limit(1)
-          .get();
-      } catch (error) {
-        if (!isFirestoreMissingIndexError(error)) throw error;
-        console.warn(
-          "Missing composite index (paymentRequests userId + status + createdAt). Deploy firestore.indexes.json to speed up pending-payment lookups."
-        );
-        pendingSnapshot = await db.collection("paymentRequests")
-          .where("userId", "==", uid)
-          .where("status", "==", "pending")
-          .limit(1)
-          .get();
-      }
+      const pendingSnapshot = await db.collection("paymentRequests")
+        .where("userId", "==", uid)
+        .where("status", "==", "pending")
+        .orderBy("createdAt", "desc")
+        .limit(1)
+        .get();
       const pendingDoc = pendingSnapshot.docs[0];
       payment = pendingDoc ? { id: pendingDoc.id, ...pendingDoc.data() } : null;
     }
@@ -2949,6 +3163,7 @@ app.get("/api/admin/users/:uid/pending-payment", verifyUser, requireAdmin, async
       },
     });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("Admin pending payment lookup error:", err.code, err.message);
     res.status(500).json({ error: "Could not load this user's pending payment." });
   }
@@ -2966,6 +3181,7 @@ app.get("/api/admin/payments/:paymentId/proof", verifyUser, requireAdmin, async 
     res.set("X-Content-Type-Options", "nosniff");
     res.send(proof.buffer);
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("Admin payment proof error:", err.code, err.message);
     res.status(500).json({ error: "Failed to load payment proof." });
   }
@@ -3041,11 +3257,11 @@ app.post("/api/admin/payments/:paymentId/review", verifyUser, requireAdmin, asyn
           activePlanName: payment.planName,
           subscriptionStatus: "active",
           subscriptionExpiresAt,
-          manualAccess: admin.firestore.FieldValue.delete(),
-          manualAccessPreviousState: admin.firestore.FieldValue.delete(),
+          manualAccess: FieldValue.delete(),
+          manualAccessPreviousState: FieldValue.delete(),
         };
         if (user.pendingPaymentRequestId === paymentRef.id) {
-          userUpdate.pendingPaymentRequestId = admin.firestore.FieldValue.delete();
+          userUpdate.pendingPaymentRequestId = FieldValue.delete();
         }
         transaction.update(userRef, userUpdate);
         transaction.update(paymentRef, {
@@ -3096,7 +3312,7 @@ app.post("/api/admin/payments/:paymentId/review", verifyUser, requireAdmin, asyn
         transaction.update(userRef, {
           billingStatus: stillActive ? "active" : "rejected",
           subscriptionStatus,
-          pendingPaymentRequestId: admin.firestore.FieldValue.delete(),
+          pendingPaymentRequestId: FieldValue.delete(),
         });
       }
       return { status: "rejected", paymentUserId: payment.userId };
@@ -3116,6 +3332,7 @@ app.post("/api/admin/payments/:paymentId/review", verifyUser, requireAdmin, asyn
     }
     res.json({ success: true, paymentId: paymentRef.id, ...reviewResult });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
     console.error("Admin payment review error:", err.code, err.message);
     res.status(500).json({ error: "Failed to review payment request." });
@@ -3151,6 +3368,7 @@ app.get("/api/admin/email-logs", verifyUser, requireAdmin, async (req, res) => {
     }
     res.json({ emails });
   } catch (error) {
+    if (isDatabaseUnavailableError(error)) return sendDatabaseUnavailable(res, error);
     console.error("Could not load email delivery history:", error.code, error.message);
     res.status(500).json({ error: "Email delivery history could not be loaded." });
   }
@@ -3254,19 +3472,37 @@ app.post("/api/admin/emails/send", verifyUser, requireAdmin, async (req, res) =>
     }
     res.json({ success: true, emailId: delivery.logId, recipientEmail: recipient });
   } catch (error) {
+    if (isDatabaseUnavailableError(error)) return sendDatabaseUnavailable(res, error);
     console.error("Admin email send failed:", error.code, error.message);
     res.status(500).json({ error: "The email could not be sent." });
   }
 });
 
-// Get all registered users
+// Get registered users (paginated)
 app.get("/api/admin/users", verifyUser, requireAdmin, async (req, res) => {
   try {
+    const force = requestForcesRefresh(req);
+    const rawLimit = typeof req.query.limit === "string" ? req.query.limit.trim() : "";
+    const requestedLimit = rawLimit ? Number(rawLimit) : NaN;
+    const pageSize = Number.isInteger(requestedLimit)
+      ? Math.min(Math.max(requestedLimit, 1), 500)
+      : ADMIN_USERS_PAGE_SIZE;
+      const parsedCursor = parseIsoCursor(req.query.cursor);
+      if (parsedCursor.error) return res.status(400).json({ error: parsedCursor.error });
+      const [page, total] = await Promise.all([
+        getAdminUsers({ pageSize, cursor: parsedCursor.cursor, force }),
+        getAdminUsersCount({ force }),
+      ]);
     const now = Date.now();
-    const users = (await getAdminUsers({ force: requestForcesRefresh(req) }))
-      .map((user) => withSubscriptionDisplay(user, now));
+    const users = page.users.map((user) => withSubscriptionDisplay(user, now));
     res.set("Cache-Control", "private, max-age=15");
-    res.json({ users });
+    res.json({
+      users,
+      total,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+      pageSize,
+    });
   } catch (err) {
     sendRouteError(res, "Admin users error", err, "Failed to load users.");
   }
@@ -3304,7 +3540,7 @@ app.patch("/api/admin/users/:uid/access", verifyUser, requireAdmin, async (req, 
       }),
     });
     invalidateUserProfileCaches(uid);
-    adminDataCache.delete("users");
+    invalidateAdminUsersCache();
     res.json({
       success: true,
       uid,
@@ -3315,6 +3551,7 @@ app.patch("/api/admin/users/:uid/access", verifyUser, requireAdmin, async (req, 
       }),
     });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("Access update error:", err.code, err.message);
     res.status(500).json({ error: "Failed to update user access." });
   }
@@ -3367,15 +3604,15 @@ app.patch("/api/admin/users/:uid/manual-access", verifyUser, requireAdmin, async
           activePlanName: user.activePlanName ?? null,
           billingStatus: user.billingStatus ?? null,
         },
-        subscriptionExpiresAt: admin.firestore.FieldValue.delete(),
-        activePlanId: admin.firestore.FieldValue.delete(),
+        subscriptionExpiresAt: FieldValue.delete(),
+        activePlanId: FieldValue.delete(),
         activePlanName: "Free tester access",
         isApproved: true,
         billingStatus: "manual_access",
         subscriptionStatus: "active",
       });
       invalidateUserProfileCaches(uid);
-      adminDataCache.delete("users");
+      invalidateAdminUsersCache();
       return res.json({
         success: true,
         uid,
@@ -3400,20 +3637,20 @@ app.patch("/api/admin/users/:uid/manual-access", verifyUser, requireAdmin, async
       ? "pending_verification"
       : subscriptionStatus === "expired" ? "expired" : "unsubscribed";
     const update = {
-      manualAccess: admin.firestore.FieldValue.delete(),
-      manualAccessPreviousState: admin.firestore.FieldValue.delete(),
+      manualAccess: FieldValue.delete(),
+      manualAccessPreviousState: FieldValue.delete(),
       manualAccessRevokedAt: reviewedAt,
       manualAccessRevokedBy: req.userProfile.uid,
       isApproved: false,
       subscriptionStatus,
       billingStatus,
-      subscriptionExpiresAt: previousState.subscriptionExpiresAt ?? admin.firestore.FieldValue.delete(),
-      activePlanId: previousState.activePlanId ?? admin.firestore.FieldValue.delete(),
-      activePlanName: previousState.activePlanName ?? admin.firestore.FieldValue.delete(),
+      subscriptionExpiresAt: previousState.subscriptionExpiresAt ?? FieldValue.delete(),
+      activePlanId: previousState.activePlanId ?? FieldValue.delete(),
+      activePlanName: previousState.activePlanName ?? FieldValue.delete(),
     };
     await userRef.update(update);
     invalidateUserProfileCaches(uid);
-    adminDataCache.delete("users");
+    invalidateAdminUsersCache();
     res.json({
       success: true,
       uid,
@@ -3421,6 +3658,7 @@ app.patch("/api/admin/users/:uid/manual-access", verifyUser, requireAdmin, async
       subscriptionStatus,
     });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("Manual tester access update error:", err.code, err.message);
     res.status(500).json({ error: "Could not update free tester access." });
   }
@@ -3458,9 +3696,10 @@ app.patch("/api/admin/users/:uid/role", verifyUser, requireAdmin, async (req, re
 
     await userRef.update(updatePayload);
     invalidateUserProfileCaches(uid);
-    adminDataCache.delete("users");
+    invalidateAdminUsersCache();
     res.json({ success: true, uid, role });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("Role update error:", err.code, err.message);
     res.status(500).json({ error: "Failed to update user role." });
   }
@@ -3515,9 +3754,9 @@ app.delete("/api/admin/users/:uid", verifyUser, requireAdmin, async (req, res) =
         if (!wasDeletionPending) {
           try {
             await userRef.update({
-              deletionPending: admin.firestore.FieldValue.delete(),
-              deletionRequestedAt: admin.firestore.FieldValue.delete(),
-              deletionRequestedBy: admin.firestore.FieldValue.delete(),
+              deletionPending: FieldValue.delete(),
+              deletionRequestedAt: FieldValue.delete(),
+              deletionRequestedBy: FieldValue.delete(),
             });
           } catch (rollbackError) {
             console.error("Could not clear deletion-pending state:", rollbackError.code, rollbackError.message);
@@ -3549,6 +3788,7 @@ app.delete("/api/admin/users/:uid", verifyUser, requireAdmin, async (req, res) =
       deletedPaymentRequests: paymentSnapshot.size,
     });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("Admin user deletion error:", err.code, err.message);
     res.status(500).json({
       error: "User deletion did not finish. The account is locked; retry deletion or inspect backend logs.",
