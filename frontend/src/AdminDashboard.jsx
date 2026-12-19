@@ -22,7 +22,7 @@ import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
 
-const filters = ["All", "Approved", "Pending", "Admins"];
+const filters = ["All", "Approved", "Pending", "Expired", "Admins"];
 const ADMIN_USERS_PAGE_SIZE = 100;
 const DEFAULT_EMAIL_SETTINGS = {
   sendWelcomeEmail: false,
@@ -90,6 +90,15 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [health, setHealth] = useState({ status: "checking", latency: null, service: "" });
   const [healthLoading, setHealthLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [searchApplied, setSearchApplied] = useState("");
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchTotal, setSearchTotal] = useState(0);
+  const [searchPage, setSearchPage] = useState(1);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const [loadingSearchUsers, setLoadingSearchUsers] = useState(false);
+  const [loadingMoreSearchUsers, setLoadingMoreSearchUsers] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const searchRequestId = useRef(0);
   const [filter, setFilter] = useState("All");
   const [busyUsers, setBusyUsers] = useState(() => new Set());
   const [actionError, setActionError] = useState("");
@@ -176,6 +185,68 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     }
   };
 
+  const loadSearchUsers = async (query, page = 1, { append = false, force = false } = {}) => {
+    const normalizedQuery = query.trim();
+    if (!normalizedQuery) return;
+    if (append && (loadingMoreSearchUsers || loadingSearchUsers)) return;
+
+    const requestId = ++searchRequestId.current;
+    if (append) {
+      setLoadingMoreSearchUsers(true);
+    } else {
+      setLoadingSearchUsers(true);
+      setLoadingMoreSearchUsers(false);
+      setSearchResults([]);
+      setSearchTotal(0);
+      setSearchPage(1);
+      setSearchHasMore(false);
+    }
+    setSearchError("");
+    try {
+      const params = new URLSearchParams({
+        limit: String(ADMIN_USERS_PAGE_SIZE),
+        search: normalizedQuery,
+        page: String(page),
+      });
+      const data = await authenticatedJson(
+        fbUser,
+        `${apiUrl}/api/admin/users?${params.toString()}`,
+        {
+          force: force === true,
+          cacheTtlMs: 20_000,
+        }
+      );
+      if (requestId !== searchRequestId.current) return;
+      const pageUsers = Array.isArray(data.users) ? data.users : [];
+      setSearchResults((current) => {
+        if (!append) return pageUsers;
+        const known = new Set(current.map((user) => user.uid));
+        return [...current, ...pageUsers.filter((user) => !known.has(user.uid))];
+      });
+      setSearchTotal(Number(data.total) || 0);
+      setSearchHasMore(data.hasMore === true);
+      setSearchPage(Number(data.page) || page);
+    } catch (error) {
+      if (requestId !== searchRequestId.current) return;
+      logFrontendError(append ? "Failed to load more user search results" : "Failed to search admin users", error);
+      setSearchError(getFriendlyErrorMessage(
+        error,
+        append
+          ? "More search results could not be loaded. Please try again."
+          : "User search failed. Please try again."
+      ));
+    } finally {
+      if (requestId !== searchRequestId.current) return;
+      if (append) setLoadingMoreSearchUsers(false);
+      else setLoadingSearchUsers(false);
+    }
+  };
+
+  const loadMoreSearchUsers = async () => {
+    if (loadingMoreSearchUsers || loadingSearchUsers || !searchHasMore || !searchApplied) return;
+    await loadSearchUsers(searchApplied, searchPage + 1, { append: true });
+  };
+
   const loadOverview = async (force = false) => {
     setOverviewLoading(true);
     setOverviewError("");
@@ -194,7 +265,11 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   };
 
   const refreshAdminData = async () => {
-    await Promise.all([loadUsers(true), loadOverview(true)]);
+    await Promise.all([
+      loadUsers(true),
+      loadOverview(true),
+      searchApplied ? loadSearchUsers(searchApplied, 1, { force: true }) : Promise.resolve(),
+    ]);
   };
 
   const openPendingReview = async (user) => {
@@ -432,6 +507,75 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
 
   useEffect(() => () => clearTimeout(emailSettingsStatusTimeout.current), []);
 
+  const normalizedSearch = search.trim();
+  const searchActive = normalizedSearch.length > 0;
+  const searchPending = searchActive && normalizedSearch !== searchApplied;
+
+  useEffect(() => {
+    if (!normalizedSearch) {
+      searchRequestId.current += 1;
+      setSearchApplied("");
+      setSearchResults([]);
+      setSearchTotal(0);
+      setSearchPage(1);
+      setSearchHasMore(false);
+      setLoadingSearchUsers(false);
+      setLoadingMoreSearchUsers(false);
+      setSearchError("");
+      return;
+    }
+    const timer = setTimeout(() => {
+      setSearchApplied(normalizedSearch);
+      setSearchPage(1);
+      void loadSearchUsers(normalizedSearch, 1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [normalizedSearch, fbUser, apiUrl]);
+
+  const tableUsers = searchActive ? searchResults : users;
+  const tableTotal = searchActive ? searchTotal : userTotal;
+  const tableHasMore = searchActive ? searchHasMore : usersHasMore;
+  const tableError = searchActive ? searchError : userError;
+  const tableLoading = searchActive ? (searchPending || loadingSearchUsers) : loadingUsers;
+  const tableLoadingMore = searchActive ? loadingMoreSearchUsers : loadingMoreUsers;
+
+  const hasLoadedExpiredUser = tableUsers.some((user) =>
+    user.role === "user" && user.subscriptionStatus === "expired"
+  );
+  const loadingExpiredUsers = filter === "Expired" &&
+    !tableLoading &&
+    !hasLoadedExpiredUser &&
+    tableHasMore &&
+    !tableError;
+  useEffect(() => {
+    if (
+      filter !== "Expired" ||
+      hasLoadedExpiredUser ||
+      tableLoading ||
+      tableLoadingMore ||
+      !tableHasMore ||
+      tableError
+    ) return;
+    if (searchActive) {
+      if (!searchApplied || searchPending) return;
+      void loadMoreSearchUsers();
+      return;
+    }
+    if (!userNextCursor) return;
+    void loadMoreUsers();
+  }, [
+    filter,
+    hasLoadedExpiredUser,
+    tableLoading,
+    tableLoadingMore,
+    tableHasMore,
+    tableError,
+    searchActive,
+    searchApplied,
+    searchPending,
+    userNextCursor,
+  ]);
+
   const metrics = useMemo(() => {
     const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
     const approved = users.filter((user) =>
@@ -453,20 +597,16 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   }, [users]);
 
   const filteredUsers = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return users.filter((user) => {
-      const matchesSearch =
-        !query ||
-        user.displayName?.toLowerCase().includes(query) ||
-        user.email?.toLowerCase().includes(query);
+    return tableUsers.filter((user) => {
       const matchesFilter =
         filter === "All" ||
         (filter === "Approved" && user.role === "user" && user.subscriptionStatus === "active") ||
         (filter === "Pending" && user.role === "user" && user.subscriptionStatus === "pending_approval") ||
+        (filter === "Expired" && user.role === "user" && user.subscriptionStatus === "expired") ||
         (filter === "Admins" && user.role === "admin");
-      return matchesSearch && matchesFilter;
+      return matchesFilter;
     });
-  }, [users, search, filter]);
+  }, [tableUsers, filter]);
 
   const markBusy = (uid, busy) => {
     setBusyUsers((current) => {
@@ -477,22 +617,27 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     });
   };
 
+  const patchUserLists = (uid, updater) => {
+    setUsers((current) =>
+      current.map((item) => (item.uid === uid ? updater(item) : item))
+    );
+    setSearchResults((current) =>
+      current.map((item) => (item.uid === uid ? updater(item) : item))
+    );
+  };
+
   const toggleAccess = async (user) => {
     const nextApproval = !user.isApproved;
     setActionError("");
     setActionNotice("");
     markBusy(user.uid, true);
-    setUsers((current) =>
-      current.map((item) => item.uid === user.uid
-        ? {
-          ...item,
-          isApproved: nextApproval,
-          subscriptionStatus: nextApproval
-            ? "active"
-            : item.pendingPaymentRequestId ? "pending_approval" : "unsubscribed",
-        }
-        : item)
-    );
+    patchUserLists(user.uid, (item) => ({
+      ...item,
+      isApproved: nextApproval,
+      subscriptionStatus: nextApproval
+        ? "active"
+        : item.pendingPaymentRequestId ? "pending_approval" : "unsubscribed",
+    }));
     try {
       await authenticatedJson(fbUser, `${apiUrl}/api/admin/users/${user.uid}/access`, {
         method: "PATCH",
@@ -500,7 +645,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       });
       await loadOverview(true);
     } catch (error) {
-      setUsers((current) => current.map((item) => item.uid === user.uid ? user : item));
+      patchUserLists(user.uid, () => user);
       logFrontendError("Could not update account access", error);
       setActionError(getFriendlyErrorMessage(error, "Account access could not be updated. Please try again."));
     } finally {
@@ -537,24 +682,18 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     setActionError("");
     setActionNotice("");
     markBusy(user.uid, true);
-    setUsers((current) =>
-      current.map((item) =>
-        item.uid === user.uid
-          ? {
-            ...item,
-            role,
-            ...(role === "admin"
-              ? { isApproved: true, subscriptionStatus: "active" }
-              : {
-                subscriptionStatus: asDate(item.subscriptionExpiresAt)?.getTime() > Date.now() &&
-                  item.isApproved === true
-                  ? "active"
-                  : item.pendingPaymentRequestId ? "pending_approval" : "unsubscribed",
-              }),
-          }
-          : item
-      )
-    );
+    patchUserLists(user.uid, (item) => ({
+      ...item,
+      role,
+      ...(role === "admin"
+        ? { isApproved: true, subscriptionStatus: "active" }
+        : {
+          subscriptionStatus: asDate(item.subscriptionExpiresAt)?.getTime() > Date.now() &&
+            item.isApproved === true
+            ? "active"
+            : item.pendingPaymentRequestId ? "pending_approval" : "unsubscribed",
+        }),
+    }));
     try {
       await authenticatedJson(fbUser, `${apiUrl}/api/admin/users/${user.uid}/role`, {
         method: "PATCH",
@@ -562,7 +701,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       });
       await refreshAdminData();
     } catch (error) {
-      setUsers((current) => current.map((item) => (item.uid === user.uid ? user : item)));
+      patchUserLists(user.uid, () => user);
       logFrontendError("Could not change user role", error);
       setActionError(getFriendlyErrorMessage(error, "The user role could not be changed. Please try again."));
     } finally {
@@ -591,6 +730,8 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
         method: "DELETE",
       });
       setUsers((current) => current.filter((item) => item.uid !== user.uid));
+      setSearchResults((current) => current.filter((item) => item.uid !== user.uid));
+      setSearchTotal((current) => Math.max(0, current - 1));
       setDeleteConfirmation(null);
       setDeletePhrase("");
       setActionNotice(`Deleted ${user.displayName || user.email || user.uid} and associated user data.`);
@@ -914,8 +1055,8 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search name or email"
-              aria-label="Search users by name or email"
+              placeholder="Search name, email, or WhatsApp"
+              aria-label="Search users by name, email, or WhatsApp"
             />
           </label>
         </div>
@@ -934,11 +1075,13 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
           ))}
         </div>
 
-        {userError && <div className="inline-error">{userError}</div>}
+        {tableError && <div className="inline-error">{tableError}</div>}
         {actionError && <div className="inline-error">{actionError}</div>}
         {actionNotice && <div className="inline-success" role="status">{actionNotice}</div>}
-        {loadingUsers ? (
-          <div className="loading-state"><Loader2 className="icon spin" /> Loading users…</div>
+        {tableLoading ? (
+          <div className="loading-state">
+            <Loader2 className="icon spin" /> {searchActive ? "Searching users…" : "Loading users…"}
+          </div>
         ) : (
           <>
             <div className="user-table-wrap">
@@ -983,18 +1126,28 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                 />
               ))}
             </div>
-            {!filteredUsers.length && <p className="empty-state">No users match this search.</p>}
+            {!filteredUsers.length && filter === "Expired" && (tableLoadingMore || loadingExpiredUsers) ? (
+              <div className="loading-state"><Loader2 className="icon spin" /> Loading expired users...</div>
+            ) : !filteredUsers.length && !tableError && (
+              <p className="empty-state">
+                {searchActive
+                  ? `No users found for "${searchApplied || normalizedSearch}".`
+                  : "No users match this search."}
+              </p>
+            )}
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "10px", marginTop: "12px" }}>
-              <span className="muted">Showing {users.length} of {userTotal} users</span>
-              {usersHasMore && (
+              <span className="muted">
+                Showing {tableUsers.length} of {tableTotal} {searchActive ? "matching users" : "users"}
+              </span>
+              {tableHasMore && (
                 <button
                   type="button"
                   className="button button-secondary button-small"
-                  onClick={loadMoreUsers}
-                  disabled={loadingMoreUsers}
+                  onClick={searchActive ? loadMoreSearchUsers : loadMoreUsers}
+                  disabled={tableLoadingMore}
                 >
-                  {loadingMoreUsers ? <Loader2 className="icon spin" /> : null}
-                  {loadingMoreUsers ? "Loading…" : "Load more users"}
+                  {tableLoadingMore ? <Loader2 className="icon spin" /> : null}
+                  {tableLoadingMore ? "Loading…" : searchActive ? "Load more matches" : "Load more users"}
                 </button>
               )}
             </div>

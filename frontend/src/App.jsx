@@ -15,6 +15,7 @@ import { getFriendlyAuthError, getFriendlyErrorMessage, logFrontendError } from 
 import { authenticatedJson, getJson, invalidateApiCache } from "./apiClient.js";
 import Billing from "./Billing.jsx";
 import WaitingApprovalPage from "./WaitingApprovalPage.jsx";
+import WhatsAppGate from "./WhatsAppGate.jsx";
 import KodaAssistant from "./KodaAssistant.jsx";
 import LandingPage from "./LandingPage.jsx";
 import usePageSeo from "./usePageSeo.js";
@@ -55,6 +56,9 @@ const API_URL = (
 const PROFILE_SYNC_TIMEOUT_MS = 12_000;
 const SCAN_MAX_ATTEMPTS = 3;
 const SCAN_RETRY_DELAY_MS = 4_000;
+const LIVE_MARKET_REFRESH_MS = 10_000;
+const LIVE_MARKET_DELAYED_REFRESH_MS = 30_000;
+const LIVE_MARKET_CLOSED_REFRESH_MS = 60_000;
 
 function isRetryableScanError(error) {
   if (!error) return false;
@@ -159,6 +163,7 @@ export default function App() {
   const [liveResolution, setLiveResolution] = useState("15");
   const [liveMarkets, setLiveMarkets] = useState(FALLBACK_LIVE_MARKETS);
   const [liveMarket, setLiveMarket] = useState(null);
+  const [liveRefreshing, setLiveRefreshing] = useState(false);
   const [notes, setNotes] = useState("");
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState(null);
@@ -208,6 +213,11 @@ export default function App() {
       cancelled = true;
     };
   }, [activeTab, fbUser, scanMode]);
+
+  const handleWhatsappSaved = (whatsappNumber) => {
+    invalidateApiCache(`${API_URL}/api/me`);
+    setProfile((current) => current ? { ...current, whatsappNumber } : current);
+  };
 
   const syncProfile = async (user, { blocking = false, force = false } = {}) => {
     const requestId = ++profileSyncRequestRef.current;
@@ -463,14 +473,22 @@ export default function App() {
       if (!data.analysis) throw new Error("The analysis response was empty. Please try again.");
       if (requestMode === "live") {
         const responseSymbol = data.symbol || requestSymbol;
+        const responseCandles = Array.isArray(data.candles) ? data.candles : [];
+        const latestCandle = responseCandles[responseCandles.length - 1];
+        const latestPrice = Number(data.latestPrice ?? latestCandle?.close);
         setLiveMarket({
-          candles: Array.isArray(data.candles) ? data.candles : [],
+          candles: responseCandles,
           analysis: data.analysis,
           smc: data.smc || data.analysis?.smc || null,
           symbol: responseSymbol,
           displaySymbol: data.displaySymbol || getLiveMarketDisplay(responseSymbol, liveMarkets),
           resolution: data.resolution || requestResolution,
           provider: data.provider || "",
+          marketStatus: data.marketStatus || "LIVE",
+          latestCandleTime: data.latestCandleTime ?? latestCandle?.time ?? null,
+          latestPrice: Number.isFinite(latestPrice) ? latestPrice : null,
+          updatedAt: data.fetchedAt || new Date().toISOString(),
+          refreshError: "",
           scanId: data.scanId || null,
           outcome: data.outcome || "PENDING",
           outcomeReason: data.outcomeReason || "",
@@ -623,6 +641,118 @@ export default function App() {
       clearInterval(timer);
     };
   }, [shouldPollEntryAlert, fbUser, entryAlertScanId]);
+
+  const shouldRefreshLiveMarket = Boolean(
+    fbUser &&
+    activeTab === "scanner" &&
+    scanMode === "live" &&
+    liveMarket?.symbol &&
+    liveMarket?.resolution &&
+    !scanning
+  );
+  useEffect(() => {
+    if (!shouldRefreshLiveMarket) return undefined;
+    const symbol = liveMarket.symbol;
+    const resolution = liveMarket.resolution;
+    const refreshDelay = liveMarket.marketStatus === "DELAYED"
+      ? LIVE_MARKET_DELAYED_REFRESH_MS
+      : liveMarket.marketStatus === "CLOSED"
+        ? LIVE_MARKET_CLOSED_REFRESH_MS
+        : LIVE_MARKET_REFRESH_MS;
+    let cancelled = false;
+    let timer = null;
+    let inFlight = false;
+    let failureLogged = false;
+
+    const schedule = () => {
+      if (cancelled) return;
+      timer = setTimeout(() => { void refresh(); }, refreshDelay);
+    };
+
+    const refresh = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        schedule();
+        return;
+      }
+      inFlight = true;
+      setLiveRefreshing(true);
+      try {
+        const data = await authenticatedJson(
+          fbUser,
+          `${API_URL}/api/market/candles?symbol=${encodeURIComponent(symbol)}&resolution=${encodeURIComponent(resolution)}`,
+          { cache: false, timeoutMs: 20_000 }
+        );
+        if (cancelled) return;
+        failureLogged = false;
+        setLiveMarket((current) => {
+          if (!current || current.symbol !== symbol || current.resolution !== resolution) {
+            return current;
+          }
+          const nextCandles = Array.isArray(data.candles) ? data.candles : [];
+          if (!nextCandles.length) return current;
+          const nextLatest = nextCandles[nextCandles.length - 1];
+          const nextPrice = Number(data.latestPrice ?? nextLatest?.close);
+          return {
+            ...current,
+            candles: nextCandles,
+            provider: data.provider || current.provider,
+            marketStatus: data.marketStatus || current.marketStatus || "LIVE",
+            latestCandleTime: data.latestCandleTime ?? nextLatest?.time ?? null,
+            latestPrice: Number.isFinite(nextPrice) ? nextPrice : current.latestPrice,
+            updatedAt: data.fetchedAt || new Date().toISOString(),
+            refreshError: "",
+          };
+        });
+      } catch (error) {
+        if (!cancelled) {
+          if (!failureLogged) {
+            failureLogged = true;
+            logFrontendError("Live market refresh failed", error);
+          }
+          setLiveMarket((current) => {
+            if (!current || current.symbol !== symbol || current.resolution !== resolution) {
+              return current;
+            }
+            return {
+              ...current,
+              refreshError: error?.status === 403
+                ? "Live updates require an active subscription."
+                : "Live updates paused. Retrying...",
+            };
+          });
+        }
+      } finally {
+        inFlight = false;
+        if (!cancelled) {
+          setLiveRefreshing(false);
+          schedule();
+        }
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && !inFlight) {
+        clearTimeout(timer);
+        void refresh();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    void refresh();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      setLiveRefreshing(false);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [
+    shouldRefreshLiveMarket,
+    fbUser,
+    liveMarket?.symbol,
+    liveMarket?.resolution,
+    liveMarket?.marketStatus,
+  ]);
 
   const canLoadHistory = hasActiveSubscription(profile);
   useEffect(() => {
@@ -825,6 +955,17 @@ export default function App() {
           <ThemeButton theme={theme} toggleTheme={toggleTheme} />
         </section>
       </div>
+    );
+  }
+
+  if (!String(profile.whatsappNumber || "").trim()) {
+    return (
+      <WhatsAppGate
+        fbUser={fbUser}
+        apiUrl={API_URL}
+        profile={profile}
+        onSaved={handleWhatsappSaved}
+      />
     );
   }
 
@@ -1038,6 +1179,11 @@ export default function App() {
                       symbol={liveMarket?.displaySymbol || getLiveMarketDisplay(liveSymbol, liveMarkets)}
                       resolution={liveMarket?.resolution || liveResolution}
                       provider={liveMarket?.provider || ""}
+                      updatedAt={liveMarket?.updatedAt || ""}
+                      latestCandleTime={liveMarket?.latestCandleTime ?? null}
+                      marketStatus={liveMarket?.marketStatus || ""}
+                      refreshing={liveRefreshing}
+                      refreshError={liveMarket?.refreshError || ""}
                       theme={theme}
                     />
                   </Suspense>

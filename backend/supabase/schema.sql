@@ -106,6 +106,7 @@ create table if not exists public.users (
   firebase_uid text primary key,
   email text,
   display_name text,
+  whatsapp_number text,
   role text,
   is_approved boolean,
   manual_access boolean,
@@ -135,6 +136,8 @@ create table if not exists public.users (
   updated_at timestamptz not null default now(),
   data jsonb not null default '{}'::jsonb
 );
+
+alter table public.users add column if not exists whatsapp_number text;
 
 -- Collection: paymentRequests
 create table if not exists public.payment_requests (
@@ -396,6 +399,7 @@ as $$
 begin
   new.email := new.data->>'email';
   new.display_name := new.data->>'displayName';
+  new.whatsapp_number := new.data->>'whatsappNumber';
   new.role := new.data->>'role';
   new.is_approved := public.try_boolean(new.data->>'isApproved');
   new.manual_access := public.try_boolean(new.data->>'manualAccess');

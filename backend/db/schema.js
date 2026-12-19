@@ -11,6 +11,7 @@ const USERS = {
     uid: "firebase_uid",
     email: "email",
     displayName: "display_name",
+    whatsappNumber: "whatsapp_number",
     role: "role",
     isApproved: "is_approved",
     manualAccess: "manual_access",

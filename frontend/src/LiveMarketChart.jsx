@@ -28,6 +28,28 @@ function formatChartSymbol(symbol) {
   return value || "Live market";
 }
 
+function formatMarketTimestamp(value) {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const date = new Date(seconds * 1000);
+  const now = new Date();
+  const sameDay = date.toDateString() === now.toDateString();
+  return date.toLocaleString([], {
+    ...(sameDay ? {} : { weekday: "short", month: "short", day: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  });
+}
+
+function formatUpdateTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
 const PROVIDER_LABELS = {
   finnhub: "Market data via Finnhub",
   yahoo: "Market data via Yahoo Finance",
@@ -41,7 +63,22 @@ const SMC_COLORS = {
   choch: "#f59e0b",
 };
 
-export default function LiveMarketChart({ candles = [], analysis, smc, loading, error, symbol, resolution, provider, theme }) {
+export default function LiveMarketChart({
+  candles = [],
+  analysis,
+  smc,
+  loading,
+  error,
+  symbol,
+  resolution,
+  provider,
+  updatedAt,
+  latestCandleTime,
+  marketStatus,
+  refreshing = false,
+  refreshError = "",
+  theme,
+}) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
   const seriesRef = useRef(null);
@@ -49,6 +86,7 @@ export default function LiveMarketChart({ candles = [], analysis, smc, loading, 
   const priceLinesRef = useRef([]);
   const positionToolRef = useRef(null);
   const viewKeyRef = useRef("");
+  const dataLengthRef = useRef(0);
   const [showSmc, setShowSmc] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const timeframeLabel = {
@@ -197,21 +235,31 @@ export default function LiveMarketChart({ candles = [], analysis, smc, loading, 
       });
     }
     chartCandles.sort((a, b) => a.time - b.time);
-    series.setData(chartCandles);
 
-    const lastCandle = chartCandles[chartCandles.length - 1];
-    const viewKey = [
-      symbol || "",
-      resolution || "",
-      chartCandles.length,
-      chartCandles[0]?.time ?? "",
-      lastCandle?.time ?? "",
-      lastCandle?.close ?? "",
-    ].join("|");
+    const visibleRange = chart.timeScale().getVisibleLogicalRange();
+    const previousLength = dataLengthRef.current;
+    const wasAtRightEdge = Boolean(
+      visibleRange &&
+      previousLength > 0 &&
+      visibleRange.to >= previousLength - 2
+    );
+    series.setData(chartCandles);
+    dataLengthRef.current = chartCandles.length;
+
+    if (!chartCandles.length) {
+      viewKeyRef.current = "";
+      return;
+    }
+    const viewKey = [symbol || "", resolution || ""].join("|");
     const shouldFitView = viewKey !== viewKeyRef.current;
-    viewKeyRef.current = viewKey;
-    if (shouldFitView) chart.timeScale().fitContent();
-    if (!chartCandles.length) return;
+    if (shouldFitView) {
+      viewKeyRef.current = viewKey;
+      chart.timeScale().fitContent();
+    } else if (chartCandles.length && wasAtRightEdge) {
+      chart.timeScale().scrollToRealTime();
+    } else if (chartCandles.length && visibleRange) {
+      chart.timeScale().setVisibleLogicalRange(visibleRange);
+    }
     if (!analysis) return;
 
     const dataMin = Math.min(...chartCandles.map((candle) => candle.low));
@@ -311,7 +359,7 @@ export default function LiveMarketChart({ candles = [], analysis, smc, loading, 
     }
     markers.sort((left, right) => left.time - right.time);
     markersRef.current?.setMarkers(markers);
-  }, [candles, analysis, smc, showSmc]);
+  }, [candles, analysis, smc, showSmc, symbol, resolution]);
 
   const resetChartView = () => {
     chartRef.current?.timeScale().fitContent();
@@ -331,6 +379,23 @@ export default function LiveMarketChart({ candles = [], analysis, smc, loading, 
       activeSmc.lastBos ||
       activeSmc.choch)
   );
+  const normalizedStatus = marketStatus === "CLOSED" || marketStatus === "DELAYED"
+    ? marketStatus
+    : "LIVE";
+  const statusLabel = refreshError
+    ? "Live updates paused"
+    : normalizedStatus === "CLOSED"
+      ? "Market closed"
+      : normalizedStatus === "DELAYED"
+        ? "Feed delayed"
+        : "Live";
+  const statusDetail = normalizedStatus === "LIVE"
+    ? (updatedAt ? `Updated ${formatUpdateTime(updatedAt)}` : "")
+    : latestCandleTime
+      ? `Last candle ${formatMarketTimestamp(latestCandleTime)}`
+      : updatedAt
+        ? `Updated ${formatUpdateTime(updatedAt)}`
+        : "";
 
   return (
     <>
@@ -348,6 +413,18 @@ export default function LiveMarketChart({ candles = [], analysis, smc, loading, 
         <div className="live-chart-heading">
           <div><p className="eyebrow">LIVE MARKET</p><h2>{chartSymbol} <span>{timeframeLabel}</span></h2></div>
           <div className="live-chart-heading-actions">
+            {candles.length > 0 && (
+              <span
+                className={`live-data-status ${normalizedStatus.toLowerCase()}${refreshing ? " refreshing" : ""}${refreshError ? " error" : ""}`}
+                role="status"
+                aria-live="polite"
+                title={refreshError || statusDetail}
+              >
+                <i aria-hidden="true" />
+                <span>{statusLabel}</span>
+                {statusDetail && <small>{statusDetail}</small>}
+              </span>
+            )}
             <span className="live-chart-move-hint">Drag to pan · scroll to zoom</span>
             {hasSmcOverlay && (
               <button

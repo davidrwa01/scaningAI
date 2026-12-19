@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 import { Agent, setGlobalDispatcher } from "undici";
 import { auth } from "./firebaseAdmin.js";
-import { AggregateField, FieldValue, db } from "./db/supabaseClient.js";
+import { AggregateField, FieldValue, db, getSupabaseClient } from "./db/supabaseClient.js";
 import { createTtlCache, isDatabaseRateLimitError } from "./cache.js";
 import { customAdminEmail, sendAdminEmailBatch, sendTransactionalEmail } from "./emailService.js";
 import { createEmailNotifications, DEFAULT_EMAIL_SETTINGS, getEmailSettings } from "./emailNotifications.js";
@@ -79,6 +79,7 @@ const PAYMENT_PROOF_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp
 const MAX_SCAN_IMAGE_BYTES = 8 * 1024 * 1024;
 const SCAN_IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MARKET_SYMBOL_PATTERN = /^[A-Z]+:[A-Z]{3}_[A-Z]{3}$/;
+const WHATSAPP_NUMBER_PATTERN = /^\+[1-9]\d{7,14}$/;
 const MARKET_RESOLUTIONS = new Set(["1", "5", "15", "30", "60", "240", "D", "W", "M"]);
 const MARKET_RESOLUTION_LABELS = {
   "1": "1m",
@@ -280,6 +281,8 @@ const ADMIN_USERS_PAGE_SIZE = Math.min(Math.max(Number(process.env.ADMIN_USERS_P
 const ADMIN_OVERVIEW_CACHE_TTL_MS = readEnvMs("ADMIN_OVERVIEW_CACHE_TTL_MS", 60_000);
 const ENTRY_ALERT_CACHE_TTL_MS = readEnvMs("ENTRY_ALERT_CACHE_TTL_MS", 20_000);
 const SCAN_DEDUPE_WINDOW_MS = readEnvMs("SCAN_DEDUPE_WINDOW_MS", 120_000);
+const MARKET_CANDLE_CACHE_TTL_MS = readEnvMs("MARKET_CANDLE_CACHE_TTL_MS", 8_000);
+const MARKET_CANDLE_CACHE_STALE_MS = readEnvMs("MARKET_CANDLE_CACHE_STALE_MS", 60_000);
 const profileCache = createTtlCache({
   name: "profiles",
   ttlMs: PROFILE_CACHE_TTL_MS,
@@ -313,6 +316,13 @@ const entryAlertCache = createTtlCache({
   errorCooldownMs: CACHE_ERROR_COOLDOWN_MS,
   maxEntries: 20_000,
 });
+const marketCandleCache = createTtlCache({
+  name: "market-candles",
+  ttlMs: MARKET_CANDLE_CACHE_TTL_MS,
+  staleIfErrorMs: MARKET_CANDLE_CACHE_STALE_MS,
+  errorCooldownMs: 5_000,
+  maxEntries: 500,
+});
 let usdRwfRateCache = null;
 
 function readEnvMs(name, fallback) {
@@ -322,6 +332,12 @@ function readEnvMs(name, fallback) {
 
 function requestForcesRefresh(req) {
   return req.query?.refresh === "1" || req.get("x-cache-refresh") === "1";
+}
+
+function normalizeWhatsappNumber(value) {
+  if (typeof value !== "string") return "";
+  const compact = value.trim().replace(/[\s().-]/g, "");
+  return WHATSAPP_NUMBER_PATTERN.test(compact) ? compact : "";
 }
 
 function parseIsoCursor(rawCursor) {
@@ -1017,6 +1033,90 @@ async function readAdminUsers({ pageSize = ADMIN_USERS_PAGE_SIZE, cursor = "" } 
   };
 }
 
+const ADMIN_USER_SEARCH_MAX_LENGTH = 120;
+
+function normalizeAdminUserSearch(value) {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+}
+
+function buildAdminUsersSearchFilter(search) {
+  const likeEscaped = search
+    .replace(/\\/g, "\\\\")
+    .replace(/%/g, "\\%")
+    .replace(/_/g, "\\_");
+  const pattern = `%${likeEscaped}%`.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return [
+    `display_name.ilike."${pattern}"`,
+    `email.ilike."${pattern}"`,
+    `whatsapp_number.ilike."${pattern}"`,
+  ].join(",");
+}
+
+function pickAdminUserRow(row) {
+  const payload = row?.data && typeof row.data === "object" && !Array.isArray(row.data) ? row.data : {};
+  const user = { uid: row.firebase_uid };
+  for (const field of ADMIN_USER_FIELDS) {
+    if (field !== "uid" && Object.prototype.hasOwnProperty.call(payload, field)) {
+      user[field] = payload[field];
+    }
+  }
+  return user;
+}
+
+function adminUsersQueryError(error) {
+  const queryError = new Error(error.message || "Admin users query failed.");
+  queryError.code = error.code || "ADMIN_USERS_QUERY_FAILED";
+  queryError.statusCode = Number(error.status) || 500;
+  return queryError;
+}
+
+async function readAdminUsersPage({ pageSize = ADMIN_USERS_PAGE_SIZE, page = 1, search = "" } = {}) {
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+  const searchFilter = search ? buildAdminUsersSearchFilter(search) : "";
+  let query = getSupabaseClient()
+    .from("users")
+    .select("firebase_uid,data", { count: "exact" });
+  if (searchFilter) query = query.or(searchFilter);
+  const { data, count, error } = await query
+    .order("created_at", { ascending: false, nullsFirst: false })
+    .order("firebase_uid", { ascending: true })
+    .range(from, to);
+  if (error) {
+    if (Number(error.status) === 416 || error.code === "PGRST103") {
+      let countQuery = getSupabaseClient()
+        .from("users")
+        .select("firebase_uid", { count: "exact", head: true });
+      if (searchFilter) countQuery = countQuery.or(searchFilter);
+      const counted = await countQuery;
+      if (counted.error) throw adminUsersQueryError(counted.error);
+      return {
+        users: [],
+        total: Number(counted.count) || 0,
+        page,
+        pageSize,
+        hasMore: false,
+        nextCursor: "",
+      };
+    }
+    throw adminUsersQueryError(error);
+  }
+  const rows = Array.isArray(data) ? data : [];
+  const users = rows.map(pickAdminUserRow);
+  const total = count === null || count === undefined ? users.length : Number(count) || 0;
+  const hasMore = from + users.length < total;
+  const lastCreatedAt = users.length ? users[users.length - 1].createdAt : "";
+  return {
+    users,
+    total,
+    page,
+    pageSize,
+    hasMore,
+    nextCursor: hasMore && typeof lastCreatedAt === "string" ? lastCreatedAt : "",
+  };
+}
+
 function withSubscriptionDisplay(user, now = Date.now()) {
   const expiry = getExpiryTimestamp(user.subscriptionExpiresAt);
   return {
@@ -1041,6 +1141,15 @@ async function getAdminUsers({ pageSize = ADMIN_USERS_PAGE_SIZE, cursor = "", fo
   return adminDataCache.getOrLoad(
     cacheKey,
     () => readAdminUsers({ pageSize, cursor }),
+    { force }
+  );
+}
+
+async function getAdminUsersPage({ pageSize = ADMIN_USERS_PAGE_SIZE, page = 1, search = "", force = false } = {}) {
+  const cacheKey = `users:page:${pageSize}:${page}:${search.toLowerCase()}`;
+  return adminDataCache.getOrLoad(
+    cacheKey,
+    () => readAdminUsersPage({ pageSize, page, search }),
     { force }
   );
 }
@@ -1657,6 +1766,68 @@ async function fetchLiveMarketCandles(symbol, resolution, fromUnix, toUnix, { li
   }
 }
 
+const FOREX_MARKET_TIME_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  weekday: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function isForexMarketOpen(now = new Date()) {
+  const parts = FOREX_MARKET_TIME_FORMATTER.formatToParts(now);
+  const weekday = parts.find((part) => part.type === "weekday")?.value;
+  const hour = Number(parts.find((part) => part.type === "hour")?.value);
+  const minute = Number(parts.find((part) => part.type === "minute")?.value);
+  const minutes = hour * 60 + minute;
+  if (weekday === "Sat") return false;
+  if (weekday === "Sun") return minutes >= 17 * 60;
+  if (weekday === "Fri") return minutes < 17 * 60;
+  return true;
+}
+
+function getMarketDataStatus(candles, resolution, nowUnix = Math.floor(Date.now() / 1000)) {
+  const latestCandle = candles[candles.length - 1];
+  const latestCandleTime = Number(latestCandle?.time);
+  const barSeconds = MARKET_RESOLUTION_SECONDS[resolution] || 60;
+  const staleAfterSeconds = Math.max(barSeconds * 3, 180);
+  const ageSeconds = Number.isFinite(latestCandleTime)
+    ? Math.max(0, nowUnix - latestCandleTime)
+    : null;
+  const marketOpen = isForexMarketOpen(new Date(nowUnix * 1000));
+  const status = !marketOpen
+    ? "CLOSED"
+    : ageSeconds === null || ageSeconds > staleAfterSeconds
+      ? "DELAYED"
+      : "LIVE";
+  return {
+    marketStatus: status,
+    ageSeconds,
+    latestCandleTime: Number.isFinite(latestCandleTime) ? latestCandleTime : null,
+    latestPrice: roundMarketPrice(latestCandle?.close),
+  };
+}
+
+async function loadLiveMarketSnapshot(symbol, resolution, { force = false } = {}) {
+  const cacheKey = `${symbol}:${resolution}`;
+  return marketCandleCache.getOrLoad(cacheKey, async () => {
+    const toUnix = Math.floor(Date.now() / 1000);
+    const secondsPerBar = MARKET_RESOLUTION_SECONDS[resolution];
+    const marketData = await fetchLiveMarketCandles(
+      symbol,
+      resolution,
+      toUnix - secondsPerBar * LIVE_CANDLE_COUNT,
+      toUnix
+    );
+    return {
+      candles: marketData.candles,
+      provider: marketData.provider,
+      fetchedAt: new Date().toISOString(),
+      ...getMarketDataStatus(marketData.candles, resolution, toUnix),
+    };
+  }, { force });
+}
+
 async function fetchTopDownTimeframes(symbol, entryResolution, toUnix) {
   const resolutions = ["D", "240", "60", "5"].filter((resolution) => resolution !== entryResolution);
   const entries = await Promise.all(resolutions.map(async (resolution) => {
@@ -1806,6 +1977,7 @@ async function verifyUser(req, res, next) {
           isApproved: isDefaultAdmin ? true : false,
           subscriptionStatus: isDefaultAdmin ? "active" : "unsubscribed",
           scanCount: 0,
+          whatsappNumber: "",
           createdAt: new Date().toISOString(),
         };
         const creation = await db.runTransaction(async (transaction) => {
@@ -1825,6 +1997,7 @@ async function verifyUser(req, res, next) {
           uid: decoded.uid,
           email: existingProfile.email || decoded.email || "",
           displayName: existingProfile.displayName || decoded.name || decoded.email?.split("@")[0] || "Trader",
+          whatsappNumber: normalizeWhatsappNumber(existingProfile.whatsappNumber ?? existingProfile.whatsapp_number),
           role: existingProfile.role === "admin" || existingProfile.role === "user"
             ? existingProfile.role
             : "unverified",
@@ -1982,6 +2155,38 @@ app.get("/api/market/symbols", (_req, res) => {
   });
 });
 
+app.get("/api/market/candles", verifyUser, requireActiveSubscription, async (req, res) => {
+  const symbol = normalizeMarketSymbol(req.query?.symbol);
+  const resolution = typeof req.query?.resolution === "string" ? req.query.resolution : "";
+  if (!MARKET_SYMBOL_PATTERN.test(symbol)) {
+    return res.status(400).json({ error: "Choose a valid market symbol, such as EUR/USD." });
+  }
+  if (!MARKET_RESOLUTIONS.has(resolution)) {
+    return res.status(400).json({ error: "Provide a valid timeframe resolution." });
+  }
+  try {
+    const snapshot = await loadLiveMarketSnapshot(symbol, resolution, {
+      force: requestForcesRefresh(req),
+    });
+    res.set("Cache-Control", "private, no-store");
+    res.json({
+      symbol,
+      displaySymbol: formatMarketDisplay(symbol),
+      resolution,
+      ...snapshot,
+    });
+  } catch (err) {
+    if (err?.status === 400) {
+      return res.status(400).json({ error: err.message });
+    }
+    console.error("Live market candles error:", err.code, err.message);
+    res.status(502).json({
+      error: "Live market data is temporarily unavailable. Please retry.",
+      code: "MARKET_DATA_UNAVAILABLE",
+    });
+  }
+});
+
 // Route: Sync & fetch current user profile
 app.get("/api/me", verifyUser, (req, res) => {
   const subscription = getSubscriptionResponse(req.userProfile);
@@ -1990,6 +2195,33 @@ app.get("/api/me", verifyUser, (req, res) => {
     user: { ...req.userProfile, ...subscription },
     ...subscription,
   });
+});
+
+app.patch("/api/me/whatsapp", verifyUser, async (req, res) => {
+  const rawNumber = typeof req.body?.whatsappNumber === "string" ? req.body.whatsappNumber.trim() : "";
+  if (!rawNumber) {
+    return res.status(400).json({ error: "Enter your WhatsApp number to continue." });
+  }
+  const whatsappNumber = normalizeWhatsappNumber(rawNumber);
+  if (!whatsappNumber) {
+    return res.status(400).json({
+      error: "Enter a valid WhatsApp number with your country code, for example +250788123456.",
+    });
+  }
+
+  try {
+    await db.collection("users").doc(req.userProfile.uid).update({
+      whatsappNumber,
+      updatedAt: new Date().toISOString(),
+    });
+    patchCachedProfile(req.userProfile.uid, { whatsappNumber });
+    res.set("Cache-Control", "private, no-store");
+    res.json({ ok: true, whatsappNumber });
+  } catch (err) {
+    if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
+    console.error("WhatsApp number update error:", err.code, err.message);
+    res.status(500).json({ error: "Could not save your WhatsApp number. Please try again." });
+  }
 });
 
 app.post("/api/assistant", verifyUser, async (req, res) => {
@@ -2628,12 +2860,19 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
           newsRisk,
         });
         analysis = topDownResult.analysis;
+        const marketSnapshot = getMarketDataStatus(
+          candles,
+          resolution,
+          Math.floor(Date.now() / 1000)
+        );
         liveMarketMeta = {
           symbol: normalizedSymbol,
           displaySymbol,
           resolution,
           provider: marketData.provider,
           smc: topDownResult.smc,
+          fetchedAt: new Date().toISOString(),
+          ...marketSnapshot,
         };
       }
 
@@ -2734,6 +2973,10 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
           displaySymbol: liveMarketMeta.displaySymbol,
           resolution,
           provider: liveMarketMeta.provider,
+          fetchedAt: liveMarketMeta.fetchedAt,
+          marketStatus: liveMarketMeta.marketStatus,
+          latestCandleTime: liveMarketMeta.latestCandleTime,
+          latestPrice: liveMarketMeta.latestPrice,
           scanId: scanRef.id,
           outcome: "PENDING",
           outcomeReason: scanRecord.outcomeReason,
@@ -3478,7 +3721,7 @@ app.post("/api/admin/emails/send", verifyUser, requireAdmin, async (req, res) =>
   }
 });
 
-// Get registered users (paginated)
+// Get registered users (paginated, optionally searched across the full users table)
 app.get("/api/admin/users", verifyUser, requireAdmin, async (req, res) => {
   try {
     const force = requestForcesRefresh(req);
@@ -3487,21 +3730,60 @@ app.get("/api/admin/users", verifyUser, requireAdmin, async (req, res) => {
     const pageSize = Number.isInteger(requestedLimit)
       ? Math.min(Math.max(requestedLimit, 1), 500)
       : ADMIN_USERS_PAGE_SIZE;
-      const parsedCursor = parseIsoCursor(req.query.cursor);
-      if (parsedCursor.error) return res.status(400).json({ error: parsedCursor.error });
-      const [page, total] = await Promise.all([
+
+    const rawSearch = typeof req.query.search === "string"
+      ? req.query.search
+      : typeof req.query.q === "string"
+        ? req.query.q
+        : "";
+    const search = normalizeAdminUserSearch(rawSearch);
+    if (search.length > ADMIN_USER_SEARCH_MAX_LENGTH) {
+      return res.status(400).json({ error: `Search must be ${ADMIN_USER_SEARCH_MAX_LENGTH} characters or fewer.` });
+    }
+
+    const rawPage = typeof req.query.page === "string" ? req.query.page.trim() : "";
+    const hasExplicitPage = rawPage !== "";
+    let page = 1;
+    if (hasExplicitPage) {
+      if (!/^\d+$/.test(rawPage)) {
+        return res.status(400).json({ error: "page must be a positive integer." });
+      }
+      page = Number(rawPage);
+      if (!Number.isSafeInteger(page) || page < 1) {
+        return res.status(400).json({ error: "page must be a positive integer." });
+      }
+    }
+
+    const parsedCursor = parseIsoCursor(req.query.cursor);
+    if (parsedCursor.error) return res.status(400).json({ error: parsedCursor.error });
+    const now = Date.now();
+    res.set("Cache-Control", "private, max-age=15");
+
+    if (parsedCursor.cursor && !search && !hasExplicitPage) {
+      const [legacyPage, total] = await Promise.all([
         getAdminUsers({ pageSize, cursor: parsedCursor.cursor, force }),
         getAdminUsersCount({ force }),
       ]);
-    const now = Date.now();
-    const users = page.users.map((user) => withSubscriptionDisplay(user, now));
-    res.set("Cache-Control", "private, max-age=15");
+      return res.json({
+        users: legacyPage.users.map((user) => withSubscriptionDisplay(user, now)),
+        total,
+        nextCursor: legacyPage.nextCursor,
+        hasMore: legacyPage.hasMore,
+        page: 1,
+        pageSize,
+        search: "",
+      });
+    }
+
+    const pageData = await getAdminUsersPage({ pageSize, page, search, force });
     res.json({
-      users,
-      total,
-      nextCursor: page.nextCursor,
-      hasMore: page.hasMore,
-      pageSize,
+      users: pageData.users.map((user) => withSubscriptionDisplay(user, now)),
+      total: pageData.total,
+      nextCursor: pageData.nextCursor,
+      hasMore: pageData.hasMore,
+      page: pageData.page,
+      pageSize: pageData.pageSize,
+      search,
     });
   } catch (err) {
     sendRouteError(res, "Admin users error", err, "Failed to load users.");
