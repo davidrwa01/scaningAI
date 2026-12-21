@@ -1,9 +1,11 @@
 import {
+  accessRequestAdminEmail,
   automatedEmailIdempotencyKey,
   entryZoneAlertEmail,
   registrationAdminEmail,
   sendTransactionalEmail,
   subscriptionActivatedEmail,
+  subscriptionPaymentAdminEmail,
   subscriptionReminderEmail,
   welcomeEmail,
 } from "./emailService.js";
@@ -17,6 +19,7 @@ const AUTH_CHECK_CONCURRENCY = 5;
 const MAX_NOTIFICATION_ATTEMPTS = 5;
 const MAX_ATTEMPTS_PER_RUN = 3;
 const SENDING_LEASE_MS = 2 * 60 * 1000;
+const EMAIL_ADDRESS_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const DEFAULT_EMAIL_SETTINGS = Object.freeze({
   sendWelcomeEmail: false,
@@ -80,6 +83,27 @@ export function isReminderEligible(user, now = Date.now()) {
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseEmailAddresses(value) {
+  if (typeof value !== "string") return [];
+  return value
+    .split(/[,;]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => EMAIL_ADDRESS_PATTERN.test(entry));
+}
+
+function uniqueEmailAddresses(values) {
+  const seen = new Set();
+  const unique = [];
+  for (const value of values) {
+    const email = String(value || "").trim();
+    const key = email.toLowerCase();
+    if (!EMAIL_ADDRESS_PATTERN.test(email) || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(email);
+  }
+  return unique;
 }
 
 export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
@@ -197,23 +221,68 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
     return { success: false, error: "Email delivery failed." };
   }
 
+  async function resolveAdminNotificationRecipients() {
+    const configured = parseEmailAddresses(process.env.ADMIN_NOTIFICATION_EMAIL);
+    const fallback = configured.length ? configured : parseEmailAddresses(process.env.ADMIN_EMAIL);
+    if (fallback.length) return uniqueEmailAddresses(fallback);
+
+    try {
+      const snapshot = await db.collection("users")
+        .where("role", "==", "admin")
+        .select("email", "role", "deletionPending", "deleted")
+        .limit(20)
+        .get();
+      const adminEmails = (snapshot.docs || [])
+        .filter((document) => {
+          const profile = document.data() || {};
+          return !profile.deletionPending && !profile.deleted;
+        })
+        .map((document) => document.data()?.email);
+      return uniqueEmailAddresses(adminEmails);
+    } catch (error) {
+      console.error("Could not resolve administrator notification emails:", error.code, error.message);
+      return [];
+    }
+  }
+
+  async function sendAdminNotification({ workflow, workflowKey, userId, mail, triggeredByUid = "" }) {
+    const recipients = await resolveAdminNotificationRecipients();
+    if (!recipients.length) {
+      console.warn(`Skipped ${workflow} email because no administrator notification email is configured.`);
+      return { success: false, skipped: true, error: "No administrator notification email is configured." };
+    }
+
+    const results = await Promise.all(recipients.map((to) => sendAutomated({
+      workflow,
+      workflowKey: `${workflowKey}:${to.toLowerCase()}`,
+      userId,
+      to,
+      mail,
+      triggeredByUid,
+    })));
+    if (results.length === 1) return results[0];
+    return {
+      success: results.every((result) => result?.success || result?.alreadySent),
+      results,
+    };
+  }
+
   async function notifyNewRegistration(user) {
     if (!user || user.role !== "user" || user.deletionPending || !user.email) return;
     const displayName = user.displayName || user.email.split("@")[0] || "Trader";
     const createdAt = user.createdAt || new Date().toISOString();
-    const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL?.trim() || "";
     const settings = await getEmailSettings(db);
 
     await Promise.all([
-      settings.sendAdminRegAlert ? sendAutomated({
+      settings.sendAdminRegAlert ? sendAdminNotification({
         workflow: "registration_admin_notification",
         workflowKey: `registration-admin:${user.uid}`,
         userId: user.uid,
-        to: adminEmail,
         mail: registrationAdminEmail({
           displayName,
           email: user.email,
           createdAt,
+          whatsappNumber: user.whatsappNumber,
         }),
       }) : Promise.resolve(),
       settings.sendWelcomeEmail ? sendAutomated({
@@ -224,6 +293,77 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
         mail: welcomeEmail({ displayName }),
       }) : Promise.resolve(),
     ]);
+  }
+
+  async function notifyAccessRequested(user, { requestedAt } = {}) {
+    const email = typeof user?.email === "string" ? user.email.trim() : "";
+    const whatsappNumber = typeof user?.whatsappNumber === "string" ? user.whatsappNumber.trim() : "";
+    if (
+      !user?.uid ||
+      user.role === "admin" ||
+      user.isApproved === true ||
+      user.deletionPending ||
+      user.deleted ||
+      !EMAIL_ADDRESS_PATTERN.test(email) ||
+      !whatsappNumber
+    ) {
+      return { success: false, skipped: true, error: "Access request notification details are incomplete." };
+    }
+
+    const displayName = user.displayName || email.split("@")[0] || "Trader";
+    return sendAdminNotification({
+      workflow: "access_request_admin_notification",
+      workflowKey: `access-request-admin:${user.uid}`,
+      userId: user.uid,
+      mail: accessRequestAdminEmail({
+        displayName,
+        email,
+        whatsappNumber,
+        createdAt: user.createdAt || "",
+        requestedAt: requestedAt || new Date().toISOString(),
+      }),
+    });
+  }
+
+  async function notifyPaymentSubmitted(user, payment, {
+    paymentId = payment?.id || payment?.paymentId || "",
+  } = {}) {
+    const email = typeof user?.email === "string" ? user.email.trim() : "";
+    if (
+      !user?.uid ||
+      user.role === "admin" ||
+      user.deletionPending ||
+      user.deleted ||
+      !EMAIL_ADDRESS_PATTERN.test(email) ||
+      !payment ||
+      !paymentId ||
+      !payment.planName
+    ) {
+      return { success: false, skipped: true, error: "Payment notification details are incomplete." };
+    }
+
+    const displayName = user.displayName || email.split("@")[0] || "Trader";
+    const reference = payment.txIdOrReference || payment.referenceOrTxId || payment.reference || "";
+    return sendAdminNotification({
+      workflow: "payment_submitted_admin_notification",
+      workflowKey: `payment-submitted-admin:${paymentId}`,
+      userId: user.uid,
+      mail: subscriptionPaymentAdminEmail({
+        displayName,
+        email,
+        whatsappNumber: user.whatsappNumber || "",
+        planName: payment.planName,
+        planDurationDays: payment.planDurationDays,
+        amountUsd: payment.amountUsd,
+        amountEntered: payment.amountEntered,
+        currency: payment.currency,
+        paymentMethodLabel: payment.paymentMethodLabel,
+        paymentMethod: payment.paymentMethod,
+        reference,
+        paymentId,
+        createdAt: payment.createdAt || new Date().toISOString(),
+      }),
+    });
   }
 
   async function notifySubscriptionActivated(user, { paymentId } = {}) {
@@ -438,6 +578,8 @@ export function createEmailNotifications({ db, auth, hasActiveSubscription }) {
 
   return {
     notifyNewRegistration,
+    notifyAccessRequested,
+    notifyPaymentSubmitted,
     notifySubscriptionActivated,
     notifyEntryZoneEntered,
     runReminderCheck,

@@ -5,6 +5,7 @@ import {
   Clock3,
   DollarSign,
   Loader2,
+  MessageCircle,
   RefreshCw,
   Search,
   ShoppingCart,
@@ -64,6 +65,22 @@ function formatPaymentAmount(value, currency = "USD") {
     currency,
     maximumFractionDigits: currency === "RWF" ? 0 : 2,
   });
+}
+
+const DEFAULT_WHATSAPP_GREETING = "Hello from SMART-KORAFX!";
+
+function buildWhatsAppUrl(rawNumber, message) {
+  const digits = String(rawNumber ?? "").replace(/\D/g, "");
+  if (digits.length < 8) return null;
+  const text = typeof message === "string" ? message.trim() : "";
+  return `https://wa.me/${digits}${text ? `?text=${encodeURIComponent(text)}` : ""}`;
+}
+
+function formatWhatsAppNumber(rawNumber) {
+  const trimmed = typeof rawNumber === "string" ? rawNumber.trim() : "";
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 8) return trimmed;
+  return `+${digits.replace(/(\d{3})(?=\d)/g, "$1 ")}`;
 }
 
 function initials(user) {
@@ -1088,7 +1105,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
               <table className="user-table">
                 <thead>
                   <tr>
-                    <th>User</th><th>Role</th><th>Scans</th><th>Last scan</th>
+                    <th>User</th><th>WhatsApp</th><th>Role</th><th>Scans</th><th>Last scan</th>
                     <th>Created</th><th>Subscription</th><th className="align-right">Actions</th>
                   </tr>
                 </thead>
@@ -1382,6 +1399,29 @@ function UserIdentity({ user }) {
   );
 }
 
+function WhatsAppContact({ user }) {
+  const rawNumber = typeof user.whatsappNumber === "string" ? user.whatsappNumber.trim() : "";
+  const whatsappUrl = buildWhatsAppUrl(rawNumber, DEFAULT_WHATSAPP_GREETING);
+  if (!whatsappUrl) {
+    return <span className="user-whatsapp-missing">Not provided</span>;
+  }
+  const displayNumber = formatWhatsAppNumber(rawNumber);
+  const displayName = user.displayName || user.email || "user";
+  return (
+    <a
+      className="user-whatsapp-link"
+      href={whatsappUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`Open a WhatsApp chat with ${displayName}`}
+      aria-label={`Chat with ${displayName} on WhatsApp at ${displayNumber}`}
+    >
+      <MessageCircle aria-hidden="true" />
+      <span>{displayNumber}</span>
+    </a>
+  );
+}
+
 function UserActions({
   user,
   self,
@@ -1516,6 +1556,7 @@ function UserRow({
   return (
     <tr>
       <td><UserIdentity user={user} /></td>
+      <td className="user-whatsapp-cell"><WhatsAppContact user={user} /></td>
       <td><span className={`role-badge ${user.role === "admin" ? "admin" : ""}`}>{user.role === "admin" ? "ADMIN" : "USER"}</span></td>
       <td className="tabular">{Number(user.scanCount) || 0}</td>
       <td>{formatDate(user.lastScanAt)}</td>
@@ -1549,6 +1590,7 @@ function UserCard({
         <span>Subscription <SubscriptionDetail user={user} onReviewPayment={onReviewPayment} /></span>
         <span>Last scan <strong>{formatDate(user.lastScanAt)}</strong></span>
         <span>Created <strong>{formatDate(user.createdAt)}</strong></span>
+        <span className="user-card-whatsapp">WhatsApp <WhatsAppContact user={user} /></span>
       </div>
       <UserActions {...{ user, self, busy, onToggleAccess, onToggleManualAccess, onChangeRole, onDeleteUser }} />
     </article>

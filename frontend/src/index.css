@@ -849,6 +849,14 @@ a { color: inherit; }
 .user-identity > span:last-child { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .user-identity strong { max-width: 180px; overflow: hidden; font-size: 11px; text-overflow: ellipsis; }
 .user-identity small { max-width: 180px; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; }
+.user-whatsapp-cell { max-width: 170px; }
+.user-whatsapp-link { display: inline-flex; max-width: 100%; min-height: 26px; align-items: center; gap: 6px; overflow: hidden; border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px 3px 6px; background: var(--surface-subtle); color: var(--text); font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; text-decoration: none; white-space: nowrap; box-shadow: var(--shadow-top-edge), var(--shadow-bottom-edge); transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease, background-color .14s ease, color .14s ease; }
+.user-whatsapp-link svg { width: 13px; height: 13px; flex: 0 0 auto; color: var(--accent-text); transition: color .14s ease; }
+.user-whatsapp-link span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.user-whatsapp-link:hover { border-color: var(--accent-hover); background: var(--accent); color: var(--accent-contrast); transform: translateY(-1px); box-shadow: var(--shadow-top-edge), 0 3px 6px rgb(9 9 11 / 14%); }
+.user-whatsapp-link:hover svg { color: var(--accent-contrast); }
+.user-whatsapp-link:active { transform: translateY(0); box-shadow: inset 0 1px 2px rgb(9 9 11 / 16%); }
+.user-whatsapp-missing { display: inline-flex; align-items: center; color: var(--muted); font-size: 10px; font-style: italic; white-space: nowrap; }
 .subscription-detail { display: flex; max-width: 190px; flex-direction: column; gap: 3px; white-space: normal; }
 .subscription-detail strong { color: var(--text); font-size: 10px; font-weight: 650; }
 .subscription-detail small { color: var(--muted); font-size: 9px; }
@@ -1174,6 +1182,8 @@ a { color: inherit; }
   .user-card-data { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 5px; margin: 13px 0; border-top: 1px solid var(--border); padding-top: 11px; }
   .user-card-data > span { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; color: var(--muted); font-size: 10px; }
   .user-card-data strong { color: var(--text); font-size: 10px; font-weight: 550; }
+  .user-card .user-card-whatsapp { grid-column: 1 / -1; min-width: 0; flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+  .user-card .user-whatsapp-link { flex: 0 1 auto; min-width: 0; }
   .user-card .user-actions { justify-content: flex-start; }
   .user-card .button-small { flex: 1; }
 }
@@ -2147,4 +2157,153 @@ button, input, select, textarea { letter-spacing: inherit; }
   .whatsapp-gate { padding-right: 14px; padding-left: 14px; }
   .whatsapp-gate-card { border-radius: 14px; padding: 23px 19px; }
   .whatsapp-gate-brand { margin-bottom: 18px; }
+}
+
+/* Shared precision surface system. All colors derive from the existing theme tokens. */
+:root {
+  --surface-sunk: color-mix(in srgb, var(--surface) 76%, var(--border) 24%);
+  --surface-raised: color-mix(in srgb, var(--surface) 84%, var(--surface-subtle) 16%);
+  --surface-elevated: var(--surface);
+  --radius-card: 9px;
+  --radius-control: 6px;
+  --shadow-subtle: 0 1px 2px rgb(9 9 11 / 5%), 0 3px 8px -6px rgb(9 9 11 / 12%);
+  --shadow-card: 0 1px 0 rgb(255 255 255 / 72%) inset, 0 2px 4px rgb(9 9 11 / 4%), 0 10px 22px -16px rgb(9 9 11 / 22%);
+  --shadow-modal: 0 1px 0 rgb(255 255 255 / 72%) inset, 0 18px 42px -20px rgb(9 9 11 / 36%);
+  --shadow-recessed: inset 0 1px 2px rgb(9 9 11 / 7%), 0 1px 0 rgb(255 255 255 / 65%);
+  --shadow-top-edge: inset 0 1px 0 rgb(255 255 255 / 76%);
+  --shadow-bottom-edge: 0 1px 1px rgb(9 9 11 / 9%);
+  --shadow-pop: 0 1px 0 rgb(255 255 255 / 5%) inset, 0 18px 46px -20px rgb(9 9 11 / 42%);
+}
+
+:root[data-theme="dark"] {
+  --surface-sunk: color-mix(in srgb, var(--surface) 70%, var(--app-bg) 30%);
+  --surface-raised: color-mix(in srgb, var(--surface) 72%, var(--surface-subtle) 28%);
+  --surface-elevated: color-mix(in srgb, var(--surface) 70%, var(--surface-subtle) 30%);
+  --shadow-subtle: 0 1px 0 rgb(255 255 255 / 3%) inset, 0 4px 10px -8px rgb(0 0 0 / 52%);
+  --shadow-card: 0 1px 0 rgb(255 255 255 / 5%) inset, 0 2px 3px rgb(0 0 0 / 28%), 0 12px 24px -18px rgb(0 0 0 / 78%);
+  --shadow-modal: 0 1px 0 rgb(255 255 255 / 6%) inset, 0 20px 46px -18px rgb(0 0 0 / 82%);
+  --shadow-recessed: inset 0 2px 4px rgb(0 0 0 / 34%), 0 1px 0 rgb(255 255 255 / 3%);
+  --shadow-top-edge: inset 0 1px 0 rgb(255 255 255 / 6%);
+  --shadow-bottom-edge: 0 1px 1px rgb(0 0 0 / 38%);
+  --shadow-pop: 0 1px 0 rgb(255 255 255 / 6%) inset, 0 22px 50px -18px rgb(0 0 0 / 84%);
+}
+
+.app-shell { background: var(--app-bg); }
+.topbar, .marketing-header {
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: var(--shadow-subtle);
+}
+.app-sidebar { background: var(--surface); }
+
+.panel, .auth-panel, .approval-panel, .metric-card, .health-panel, .user-card,
+.dashboard-stat-card, .history-card, .analysis-panel, .live-chart-panel,
+.activity-panel, .users-panel, .admin-payments-panel, .admin-plan-settings,
+.admin-email-panel, .billing-status-panel, .payment-instructions,
+.payment-submit-panel, .payment-history-panel, .sample-scan-card,
+.marketing-metric-card, .marketing-step-card, .marketing-method-grid,
+.marketing-plan-card {
+  border-color: var(--border);
+  box-shadow: var(--shadow-card);
+}
+.panel, .auth-panel, .approval-panel, .metric-card, .health-panel, .user-card,
+.dashboard-stat-card, .history-card, .analysis-panel, .live-chart-panel,
+.sample-scan-card, .marketing-metric-card, .marketing-step-card,
+.marketing-method-grid, .marketing-plan-card { background: var(--surface-raised); }
+.dashboard-hero, .upload-zone {
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-card);
+}
+.dashboard-hero { border-color: var(--border); }
+.dashboard-hero::after, .marketing-hero::before { display: none; }
+.dashboard-hero-copy { position: relative; z-index: 1; }
+
+.button, .nav-button, .icon-button, .theme-toggle, .filter-tab,
+.chart-icon-button, .chart-view-button, .smc-toggle, .koda-launcher {
+  box-shadow: var(--shadow-top-edge), var(--shadow-bottom-edge);
+  transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease,
+    background-color .14s ease, color .14s ease;
+}
+.button:hover:not(:disabled), .nav-button:hover:not(:disabled),
+.icon-button:hover:not(:disabled), .theme-toggle:hover:not(:disabled),
+.filter-tab:hover:not(:disabled), .chart-icon-button:hover:not(:disabled),
+.chart-view-button:hover:not(:disabled), .smc-toggle:hover:not(:disabled),
+.koda-launcher:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-top-edge), 0 3px 6px rgb(9 9 11 / 12%);
+}
+.button:active:not(:disabled), .nav-button:active:not(:disabled),
+.icon-button:active:not(:disabled), .theme-toggle:active:not(:disabled),
+.filter-tab:active:not(:disabled), .chart-icon-button:active:not(:disabled),
+.chart-view-button:active:not(:disabled), .smc-toggle:active:not(:disabled),
+.koda-launcher:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px rgb(9 9 11 / 14%);
+}
+.button:disabled, .nav-button:disabled, .icon-button:disabled,
+.theme-toggle:disabled, .filter-tab:disabled { transform: none; box-shadow: none; }
+.button-primary, .button-primary:hover:not(:disabled), .koda-launcher,
+.koda-launcher:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.button-primary { box-shadow: var(--shadow-top-edge), var(--shadow-bottom-edge); }
+.button-primary:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
+
+.notes-field input, .notes-field textarea, .notes-field select,
+.auth-form input, .search-field input, .koda-form input,
+.admin-email-form select, .admin-email-form textarea,
+.admin-email-form input, .delete-confirm-field input, .local-amount-field input,
+.whatsapp-gate-input input {
+  background-color: var(--surface-sunk);
+  box-shadow: var(--shadow-recessed);
+}
+.notes-field input:focus, .notes-field textarea:focus, .notes-field select:focus,
+.auth-form input:focus, .search-field input:focus, .koda-form input:focus,
+.admin-email-form select:focus, .admin-email-form textarea:focus,
+.admin-email-form input:focus, .delete-confirm-field input:focus, .local-amount-field input:focus,
+.whatsapp-gate-input input:focus {
+  box-shadow: var(--shadow-recessed), var(--focus-ring);
+}
+
+.signal-badge, .status-badge, .role-badge, .outcome-badge,
+.entry-alert-badge, .payment-status-badge, .admin-email-status,
+.sample-bias, .position-tool-badge {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, currentColor 10%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
+}
+.user-table-wrap { box-shadow: var(--shadow-card); }
+.user-table th { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 3%, transparent); }
+.confirm-modal, .auth-dialog, .proof-modal, .koda-panel,
+.whatsapp-gate-card { background: var(--surface-elevated); box-shadow: var(--shadow-modal); }
+.modal-backdrop, .auth-dialog-backdrop, .chart-focus-backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.auth-dialog-backdrop { background: rgb(9 9 11 / 62%); }
+.chart-focus-backdrop { background: rgb(9 9 11 / 58%); }
+.whatsapp-gate {
+  background: #08090B;
+}
+.whatsapp-gate-card { border-radius: var(--radius-card); }
+.marketing-site, .marketing-section, .marketing-footer { background-color: var(--app-bg); }
+.marketing-performance, .marketing-pricing { background-color: var(--surface); }
+.marketing-plan-card.popular { box-shadow: var(--shadow-card); }
+:root[data-theme="dark"] .sample-scan-card { box-shadow: var(--shadow-card); }
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .dashboard-stat-card:hover, .metric-card:hover, .marketing-metric-card:hover {
+    transform: perspective(1000px) rotateX(.35deg) translateY(-2px);
+    box-shadow: var(--shadow-modal);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }

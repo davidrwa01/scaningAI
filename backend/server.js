@@ -221,6 +221,7 @@ const ADMIN_USER_FIELDS = [
   "uid",
   "email",
   "displayName",
+  "whatsappNumber",
   "role",
   "isApproved",
   "manualAccess",
@@ -2210,11 +2211,18 @@ app.patch("/api/me/whatsapp", verifyUser, async (req, res) => {
   }
 
   try {
+    const savedAt = new Date().toISOString();
     await db.collection("users").doc(req.userProfile.uid).update({
       whatsappNumber,
-      updatedAt: new Date().toISOString(),
+      updatedAt: savedAt,
     });
     patchCachedProfile(req.userProfile.uid, { whatsappNumber });
+    void emailNotifications.notifyAccessRequested(
+      { ...req.userProfile, whatsappNumber, updatedAt: savedAt },
+      { requestedAt: savedAt }
+    ).catch((notificationError) => {
+      console.error("Could not queue access request admin email:", notificationError.code, notificationError.message);
+    });
     res.set("Cache-Control", "private, no-store");
     res.json({ ok: true, whatsappNumber });
   } catch (err) {
@@ -2602,6 +2610,12 @@ app.post("/api/payments/submit", verifyUser, async (req, res) => {
 
     invalidateUserProfileCaches(req.userProfile.uid);
     invalidatePaymentCaches(req.userProfile.uid);
+    void emailNotifications.notifyPaymentSubmitted(
+      req.userProfile,
+      { ...paymentRequest, id: paymentRef.id }
+    ).catch((notificationError) => {
+      console.error("Could not queue payment submission admin email:", notificationError.code, notificationError.message);
+    });
 
     res.status(201).json({
       success: true,

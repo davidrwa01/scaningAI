@@ -25,10 +25,10 @@ Set these in the Render service environment. Render supplies `PORT`; do not hard
 | `SUPABASE_SERVICE_ROLE_KEY` | Yes | Supabase service-role key used exclusively by the backend. Never expose it to the frontend or commit it. |
 | `NODE_ENV` | Yes on Render | Set to `production` so the backend requires a configured CORS allowlist. |
 | `CORS_ORIGINS` | Yes in production | Comma-separated exact browser origins, with no trailing slash. Include the Firebase Hosting domain and any custom domain. |
-| `ADMIN_EMAIL` | Optional | Promotes this Firebase-authenticated email to the initial admin profile. Otherwise grant admin role through the existing trusted admin process. |
+| `ADMIN_EMAIL` | Optional | Promotes this Firebase-authenticated email to the initial admin profile and serves as one fallback admin alert recipient. Otherwise grant admin role through the existing trusted admin process. |
 | `RESEND_API_KEY` | Required for email delivery | Resend API key. Keep it only in the backend environment. |
 | `EMAIL_FROM` | Required for email delivery | Verified Resend sender, for example `Smart-Korafx <notifications@your-domain.example>`. |
-| `ADMIN_NOTIFICATION_EMAIL` | Required for registration alerts | Destination for new-user registration notifications. |
+| `ADMIN_NOTIFICATION_EMAIL` | Optional | Comma-separated admin recipient(s) for access-request and subscription-payment alerts; falls back to `ADMIN_EMAIL` or active administrator account emails when unset. |
 | `APP_SUBSCRIPTION_URL` | Optional | HTTPS subscription page linked from emails; defaults to `https://www.smartkora.site/subscription`. |
 | `APP_URL` | Optional | HTTPS app URL used by the entry-zone alert email CTA; defaults to `https://www.smartkora.site/`. |
 | `ENTRY_ALERT_SCAN_INTERVAL_MS` | Optional | How often the backend checks pending entry alerts (default 60000 ms, minimum 15000 ms). |

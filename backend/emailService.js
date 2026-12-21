@@ -94,20 +94,168 @@ function formatEmailDate(value) {
 }
 
 function detailRows(rows) {
-  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0;border-collapse:collapse">${rows.map(([label, value]) => `<tr><td style="width:34%;padding:10px 8px;border-bottom:1px solid #E4E4E7;color:#71717A;font-size:12px">${escapeHtml(label)}</td><td style="padding:10px 8px;border-bottom:1px solid #E4E4E7;color:#18181B;font-size:13px;overflow-wrap:anywhere">${escapeHtml(value)}</td></tr>`).join("")}</table>`;
+  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0;border-collapse:collapse">${rows.map(([label, value, href]) => {
+    const cellContent = href
+      ? `<a href="${escapeHtml(href)}" style="color:#18181B;font-weight:bold;text-decoration:underline">${escapeHtml(value)}</a>`
+      : escapeHtml(value);
+    return `<tr><td style="width:34%;padding:10px 8px;border-bottom:1px solid #E4E4E7;color:#71717A;font-size:12px">${escapeHtml(label)}</td><td style="padding:10px 8px;border-bottom:1px solid #E4E4E7;color:#18181B;font-size:13px;overflow-wrap:anywhere">${cellContent}</td></tr>`;
+  }).join("")}</table>`;
 }
 
-export function registrationAdminEmail({ displayName, email, createdAt }) {
+function normalizeWhatsappNumber(value) {
+  if (typeof value !== "string") return "";
+  const compact = value.trim().replace(/[\s().-]/g, "");
+  return /^\+[1-9]\d{7,14}$/.test(compact) ? compact : "";
+}
+
+function whatsappChatUrl(value) {
+  const normalized = normalizeWhatsappNumber(value);
+  return normalized ? `https://wa.me/${normalized.slice(1)}` : "";
+}
+
+function whatsappDetailRow(value) {
+  const normalized = normalizeWhatsappNumber(value);
+  if (!normalized) return ["WhatsApp", "Not provided"];
+  return ["WhatsApp", normalized, whatsappChatUrl(normalized)];
+}
+
+function whatsappTextLines(value) {
+  const normalized = normalizeWhatsappNumber(value);
+  if (!normalized) return "WhatsApp: Not provided";
+  return `WhatsApp: ${normalized}\nWhatsApp chat: ${whatsappChatUrl(normalized)}`;
+}
+
+function formatUsdAmount(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return "";
+  return `$${numeric.toFixed(2)}`;
+}
+
+function formatSubmittedAmount(amount, currency) {
+  const numeric = Number(amount);
+  if (!Number.isFinite(numeric)) return "";
+  const formatted = Number.isInteger(numeric) ? String(numeric) : String(Number(numeric.toFixed(8)));
+  return `${formatted} ${String(currency || "USD").trim().toUpperCase() || "USD"}`;
+}
+
+function subjectName(value) {
+  return String(value || "Trader").replace(/[\r\n]+/g, " ").trim().slice(0, 140) || "Trader";
+}
+
+export function registrationAdminEmail({ displayName, email, createdAt, whatsappNumber }) {
   const registeredAt = formatEmailDate(createdAt);
   const content = `<p style="margin:0;color:#52525B;font-size:14px;line-height:1.65">A new user account has been created.</p>${detailRows([
     ["Full name", displayName || "Name not provided"],
     ["Email", email],
+    whatsappDetailRow(whatsappNumber),
     ["Registered", registeredAt],
   ])}`;
   return {
     subject: "New Smart-Korafx user registration",
     html: emailLayout({ preheader: "A new user has registered.", title: "New registration", content }),
-    text: `A new user account has been created.\n\nFull name: ${displayName || "Name not provided"}\nEmail: ${email}\nRegistered: ${registeredAt}`,
+    text: `A new user account has been created.\n\nFull name: ${displayName || "Name not provided"}\nEmail: ${email}\n${whatsappTextLines(whatsappNumber)}\nRegistered: ${registeredAt}`,
+  };
+}
+
+export function accessRequestAdminEmail({
+  displayName,
+  email,
+  whatsappNumber,
+  createdAt,
+  requestedAt,
+}) {
+  const name = subjectName(displayName || email);
+  const registeredAt = createdAt ? formatEmailDate(createdAt) : "Not available";
+  const requestedAtLabel = formatEmailDate(requestedAt || new Date().toISOString());
+  const chatUrl = whatsappChatUrl(whatsappNumber);
+  const url = chatUrl || appUrl();
+  const content = `<p style="margin:0;color:#52525B;font-size:14px;line-height:1.65">A user has completed registration and provided their WhatsApp number to request access to SMART-KORAFX.</p>${detailRows([
+    ["Full name", displayName || "Name not provided"],
+    ["Email", email || "Not provided"],
+    whatsappDetailRow(whatsappNumber),
+    ["Registered", registeredAt],
+    ["Access requested", requestedAtLabel],
+  ])}<p style="margin:0;color:#71717A;font-size:12px;line-height:1.65">${chatUrl ? "Use the WhatsApp link above to contact the user directly." : "No WhatsApp number was provided with this request."} Review payment requests in the Admin Dashboard before granting access.</p>`;
+  return {
+    subject: `New Smart-Korafx access request - ${name}`,
+    html: emailLayout({
+      preheader: `${name} is requesting access to SMART-KORAFX.`,
+      title: "New access request",
+      content,
+      ctaLabel: chatUrl ? "Chat on WhatsApp" : "Open Smart-Korafx",
+      ctaUrl: url,
+    }),
+    text: `A user has completed registration and provided their WhatsApp number to request access to SMART-KORAFX.\n\nFull name: ${displayName || "Name not provided"}\nEmail: ${email || "Not provided"}\n${whatsappTextLines(whatsappNumber)}\nRegistered: ${registeredAt}\nAccess requested: ${requestedAtLabel}\n\n${chatUrl ? `Chat on WhatsApp: ${chatUrl}` : `Open Smart-Korafx: ${url}`}`,
+  };
+}
+
+export function subscriptionPaymentAdminEmail({
+  displayName,
+  email,
+  whatsappNumber,
+  planName,
+  planDurationDays,
+  amountUsd,
+  amountEntered,
+  currency,
+  paymentMethodLabel,
+  paymentMethod,
+  reference,
+  paymentId,
+  createdAt,
+}) {
+  const name = subjectName(displayName || email);
+  const planPrice = formatUsdAmount(amountUsd) || "Not provided";
+  const submittedAmount = formatSubmittedAmount(amountEntered, currency) || planPrice;
+  const methodLabel = paymentMethodLabel || paymentMethod || "Not provided";
+  const durationDays = Number(planDurationDays);
+  const durationLabel = Number.isFinite(durationDays) && durationDays > 0
+    ? ` (${durationDays} ${durationDays === 1 ? "day" : "days"})`
+    : "";
+  const planLabel = planName ? `${planName}${durationLabel}` : "Not provided";
+  const submittedAt = formatEmailDate(createdAt || new Date().toISOString());
+  const rows = [
+    ["User", displayName || "Name not provided"],
+    ["Email", email || "Not provided"],
+    whatsappDetailRow(whatsappNumber),
+    ["Plan", planLabel],
+    ["Plan price", planPrice],
+    ["Amount submitted", submittedAmount],
+    ["Payment method", methodLabel],
+  ];
+  if (reference) rows.push(["Reference / TX ID", reference]);
+  if (paymentId) rows.push(["Payment ID", paymentId]);
+  rows.push(["Status", "Pending admin review"]);
+  rows.push(["Submitted", submittedAt]);
+
+  const url = appUrl();
+  const intro = "A user has submitted a subscription payment request. Review the reference and payment proof in the Admin Dashboard before approving access.";
+  const textLines = [
+    intro,
+    "",
+    `User: ${displayName || "Name not provided"}`,
+    `Email: ${email || "Not provided"}`,
+    whatsappTextLines(whatsappNumber),
+    `Plan: ${planLabel}`,
+    `Plan price: ${planPrice}`,
+    `Amount submitted: ${submittedAmount}`,
+    `Payment method: ${methodLabel}`,
+  ];
+  if (reference) textLines.push(`Reference / TX ID: ${reference}`);
+  if (paymentId) textLines.push(`Payment ID: ${paymentId}`);
+  textLines.push("Status: Pending admin review");
+  textLines.push(`Submitted: ${submittedAt}`);
+
+  return {
+    subject: `New Smart-Korafx payment submission - ${name}`,
+    html: emailLayout({
+      preheader: `${name} submitted a subscription payment for review.`,
+      title: "Payment submitted for review",
+      content: `<p style="margin:0;color:#52525B;font-size:14px;line-height:1.65">${intro}</p>${detailRows(rows)}<p style="margin:0;color:#71717A;font-size:12px;line-height:1.65">A submitted payment proof does not activate access automatically. Verify the payment first, then approve it in the Admin Dashboard.</p>`,
+      ctaLabel: "Open Smart-Korafx",
+      ctaUrl: url,
+    }),
+    text: `${textLines.join("\n")}\n\nOpen Smart-Korafx: ${url}`,
   };
 }
 
