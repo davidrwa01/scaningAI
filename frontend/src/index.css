@@ -2292,6 +2292,188 @@ button, input, select, textarea { letter-spacing: inherit; }
 .marketing-plan-card.popular { box-shadow: var(--shadow-card); }
 :root[data-theme="dark"] .sample-scan-card { box-shadow: var(--shadow-card); }
 
+.notification-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, #08090b 86%, transparent);
+  overflow-y: auto;
+}
+.notification-gate-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(440px, 100%);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius-card, 10px);
+  padding: 26px 24px 24px;
+  background: var(--surface-elevated, var(--surface));
+  color: var(--text);
+  box-shadow: var(--shadow-modal);
+  text-align: center;
+}
+.notification-gate-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+.notification-gate-brand img {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+.notification-gate-icon {
+  display: inline-flex;
+  width: 52px;
+  height: 52px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--text);
+}
+.notification-gate-icon.is-warning {
+  border-color: color-mix(in srgb, var(--negative) 38%, var(--border));
+  background: color-mix(in srgb, var(--negative) 12%, var(--surface));
+}
+.notification-gate-icon svg { width: 24px; height: 24px; }
+.notification-gate-kicker {
+  margin: 2px 0 0;
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.notification-gate-card h1 {
+  margin: 0;
+  color: var(--text);
+  font-size: clamp(22px, 4vw, 28px);
+  line-height: 1.12;
+  letter-spacing: -.03em;
+}
+.notification-gate-copy {
+  max-width: 36ch;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.notification-gate-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.notification-gate-error {
+  width: 100%;
+  border: 1px solid color-mix(in srgb, var(--negative) 45%, var(--border));
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: color-mix(in srgb, var(--negative) 10%, var(--surface));
+  color: var(--negative);
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: left;
+}
+.notification-gate-button { margin-top: 4px; min-height: 44px; }
+.notification-gate-hint { margin: 0; color: var(--muted); font-size: 11px; }
+.push-alert-toast-icon {
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--text);
+}
+.push-alert-toast-icon svg { width: 18px; height: 18px; }
+.push-alert-toast-copy { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.push-alert-toast-copy strong { color: var(--text); font-size: 13px; font-weight: 700; letter-spacing: -.01em; }
+.push-alert-toast-copy p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.push-alert-toast-close {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.push-alert-toast-close:hover:not(:disabled) { background: var(--surface-subtle); color: var(--text); }
+.push-alert-toast-close svg { width: 15px; height: 15px; }
+.push-alert-toast {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  z-index: 85;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: min(390px, calc(100vw - 32px));
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-card, 10px);
+  padding: 12px;
+  background: var(--surface-elevated, var(--surface));
+  color: var(--text);
+  box-shadow: var(--shadow-modal);
+}
+.push-alert-toast-body {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: flex-start;
+  gap: 10px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.push-alert-toast-body:hover .push-alert-toast-copy strong { color: var(--accent-text); }
+.push-alert-toast-close { flex: 0 0 auto; }
+
+@media (max-width: 640px) {
+  .notification-gate { padding: 14px; }
+  .notification-gate-card { padding: 22px 18px 20px; }
+  .push-alert-toast {
+    right: 12px;
+    left: 12px;
+    width: auto;
+    top: max(12px, env(safe-area-inset-top));
+  }
+}
+
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .dashboard-stat-card:hover, .metric-card:hover, .marketing-metric-card:hover {
     transform: perspective(1000px) rotateX(.35deg) translateY(-2px);
@@ -2306,4 +2488,33 @@ button, input, select, textarea { letter-spacing: inherit; }
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
   }
+}
+
+/* Dashboard layout and brand mark polish */
+.brand-mark {
+  display: inline-grid;
+  width: 46px;
+  height: 38px;
+  flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #080808;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 10%), 0 4px 10px -4px rgb(0 0 0 / 35%);
+}
+.brand-mark .brand-logo {
+  width: 245%;
+  max-width: none;
+  height: auto;
+  flex: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  object-fit: contain;
+  transform: translate(0.8%, 9.8%);
+}
+.user-dashboard.pb-24 { padding-bottom: 6rem; }
+.account-panel .account-details { margin-top: 8px; }
+@media (max-width: 767px) {
+  .brand-mark { width: 38px; height: 30px; }
 }

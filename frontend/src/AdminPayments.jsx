@@ -41,8 +41,18 @@ function formatFxRate(value) {
     : "Not available";
 }
 
-export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
-  const [filter, setFilter] = useState("pending");
+export default function AdminPayments({
+  fbUser,
+  apiUrl,
+  onPaymentsUpdated,
+  initialFilter = "pending",
+  showRecipientSettings = true,
+  heading = "Payment proofs & subscriptions",
+  description = "Review receipts before changing a user’s scanning access.",
+}) {
+  const [filter, setFilter] = useState(() =>
+    paymentFilters.includes(initialFilter) ? initialFilter : "pending"
+  );
   const [payments, setPayments] = useState([]);
   const [nextCursor, setNextCursor] = useState("");
   const [hasMore, setHasMore] = useState(false);
@@ -167,14 +177,14 @@ export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
 
   return (
     <section className="panel admin-payments-panel">
-      <PaymentRecipientSettings fbUser={fbUser} apiUrl={apiUrl} />
+      {showRecipientSettings && <PaymentRecipientSettings fbUser={fbUser} apiUrl={apiUrl} />}
 
       <div className="section-heading admin-payments-heading">
         <div>
-          <h2>Payment proofs & subscriptions</h2>
-          <p className="muted">Review receipts before changing a user’s scanning access.</p>
+          <h2>{heading}</h2>
+          <p className="muted">{description}</p>
         </div>
-        <button className="button button-secondary" onClick={() => loadPayments(true, true)} disabled={refreshing}>
+        <button type="button" className="button button-secondary" onClick={() => loadPayments(true, true)} disabled={refreshing}>
           {refreshing ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
           Refresh
         </button>
@@ -311,7 +321,7 @@ export default function AdminPayments({ fbUser, apiUrl, onPaymentsUpdated }) {
   );
 }
 
-function PaymentRecipientSettings({ fbUser, apiUrl }) {
+export function PaymentRecipientSettings({ fbUser, apiUrl }) {
   const [settings, setSettings] = useState({
     asset: "USDT",
     email: "",

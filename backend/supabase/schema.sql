@@ -107,6 +107,7 @@ create table if not exists public.users (
   email text,
   display_name text,
   whatsapp_number text,
+  fcm_token text,
   role text,
   is_approved boolean,
   manual_access boolean,
@@ -138,6 +139,7 @@ create table if not exists public.users (
 );
 
 alter table public.users add column if not exists whatsapp_number text;
+alter table public.users add column if not exists fcm_token text;
 
 -- Collection: paymentRequests
 create table if not exists public.payment_requests (
@@ -336,6 +338,21 @@ create table if not exists public.email_notification_states (
   data jsonb not null default '{}'::jsonb
 );
 
+-- Collection: notifications (push broadcast history)
+create table if not exists public.notifications (
+  id text primary key,
+  title text,
+  message text,
+  audience text,
+  target_user_id text,
+  action_url text,
+  sent_count integer,
+  failed_count integer,
+  created_by text,
+  created_at timestamptz default now(),
+  data jsonb not null default '{}'::jsonb
+);
+
 -- Fallback table for any unexpected or legacy collection path.
 create table if not exists public.legacy_documents (
   collection_path text not null,
@@ -359,6 +376,7 @@ create index if not exists idx_users_last_scan_at on public.users (last_scan_at)
 create index if not exists idx_users_role_approved_expires on public.users (role, is_approved, subscription_expires_at);
 create index if not exists idx_users_role_approved_manual on public.users (role, is_approved, manual_access);
 create index if not exists idx_users_role_billing_status on public.users (role, billing_status);
+create index if not exists idx_users_fcm_token on public.users (fcm_token) where fcm_token is not null;
 
 create index if not exists idx_payment_requests_user_id on public.payment_requests (user_id);
 create index if not exists idx_payment_requests_status on public.payment_requests (status);
@@ -388,6 +406,8 @@ create index if not exists idx_email_logs_user_id on public.email_logs (user_id)
 
 create index if not exists idx_email_notification_states_status on public.email_notification_states (status);
 
+create index if not exists idx_notifications_created_at on public.notifications (created_at desc);
+
 -- ---------------------------------------------------------------------------
 -- Column projection triggers (data JSONB is the source of truth)
 -- ---------------------------------------------------------------------------
@@ -400,6 +420,7 @@ begin
   new.email := new.data->>'email';
   new.display_name := new.data->>'displayName';
   new.whatsapp_number := new.data->>'whatsappNumber';
+  new.fcm_token := new.data->>'fcmToken';
   new.role := new.data->>'role';
   new.is_approved := public.try_boolean(new.data->>'isApproved');
   new.manual_access := public.try_boolean(new.data->>'manualAccess');
@@ -692,6 +713,29 @@ create trigger trg_email_notification_states_sync_columns
 before insert or update on public.email_notification_states
 for each row execute function public.sync_email_notification_states_columns();
 
+create or replace function public.sync_notifications_columns()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.title := new.data->>'title';
+  new.message := new.data->>'message';
+  new.audience := new.data->>'audience';
+  new.target_user_id := new.data->>'targetUserId';
+  new.action_url := new.data->>'actionUrl';
+  new.sent_count := public.try_integer(new.data->>'sentCount');
+  new.failed_count := public.try_integer(new.data->>'failedCount');
+  new.created_by := new.data->>'createdBy';
+  new.created_at := coalesce(public.try_timestamptz(new.data->>'createdAt'), new.created_at, now());
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_notifications_sync_columns on public.notifications;
+create trigger trg_notifications_sync_columns
+before insert or update on public.notifications
+for each row execute function public.sync_notifications_columns();
+
 -- ---------------------------------------------------------------------------
 -- Atomic scan counter increment (used by the Supabase adapter)
 -- ---------------------------------------------------------------------------
@@ -735,6 +779,7 @@ alter table public.system_config enable row level security;
 alter table public.settings enable row level security;
 alter table public.email_logs enable row level security;
 alter table public.email_notification_states enable row level security;
+alter table public.notifications enable row level security;
 alter table public.legacy_documents enable row level security;
 
 revoke all on function public.increment_user_scan_count(text, text) from public, anon, authenticated;

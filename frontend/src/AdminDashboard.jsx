@@ -1,27 +1,230 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
+  ArrowRight,
+  BarChart3,
+  Bell,
+  BellRing,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
+  CreditCard,
   DollarSign,
+  Gauge,
+  LayoutDashboard,
+  ListChecks,
   Loader2,
+  LogOut,
+  Mail,
+  Menu,
   MessageCircle,
+  Monitor,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ReceiptText,
   RefreshCw,
+  ScanLine,
   Search,
-  ShoppingCart,
+  Settings,
   Shield,
+  ShoppingCart,
+  SlidersHorizontal,
+  Sun,
   Trash2,
+  UserCheck,
   Users,
+  UserX,
+  Wallet,
   X,
   XCircle,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import AdminPayments from "./AdminPayments.jsx";
+import AdminPayments, { PaymentRecipientSettings } from "./AdminPayments.jsx";
 import AdminPerformanceMetrics from "./AdminPerformanceMetrics.jsx";
+import AdminPushNotifications from "./AdminPushNotifications.jsx";
 import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
+import "./admin.css";
+
+const ADMIN_NAV_GROUPS = [
+  {
+    label: "Overview",
+    items: [
+      { id: "overview", view: "overview", label: "Dashboard", icon: LayoutDashboard },
+      { id: "activity", view: "activity", label: "Daily Activity", icon: Activity },
+      { id: "analytics", view: "analytics", label: "Performance Analytics", icon: BarChart3 },
+    ],
+  },
+  {
+    label: "Customer Management",
+    items: [
+      { id: "all-users", view: "users", filter: "All", label: "All Users", icon: Users },
+      { id: "active-subscribers", view: "users", filter: "Approved", label: "Active Subscribers", icon: UserCheck },
+      { id: "pending-users", view: "users", filter: "Pending", label: "Pending Users", icon: Clock3 },
+      { id: "expired-users", view: "users", filter: "Expired", label: "Expired Subscriptions", icon: UserX },
+    ],
+  },
+  {
+    label: "Financial Operations",
+    items: [
+      { id: "revenue", view: "revenue", label: "Revenue & Transactions", icon: DollarSign },
+      { id: "approvals", view: "approvals", label: "Payment Approvals", icon: ReceiptText },
+      { id: "plans", view: "plans", label: "Subscription Plans", icon: CreditCard },
+      { id: "recipients", view: "recipients", label: "Payment Recipients", icon: Wallet },
+    ],
+  },
+  {
+    label: "AI Operations",
+    items: [
+      { id: "scanner-analytics", view: "scanner-analytics", label: "AI Scanner Analytics", icon: Gauge },
+      { id: "scan-activity", view: "scan-activity", label: "Scan Activity", icon: ScanLine },
+      { id: "monitoring", view: "monitoring", label: "System Monitoring", icon: Monitor },
+    ],
+  },
+  {
+    label: "Communication",
+    items: [
+      { id: "emails", view: "emails", label: "Email Management", icon: Mail },
+      { id: "push-notifications", view: "push-notifications", label: "Push Notifications", icon: BellRing },
+      { id: "notifications", view: "notifications", label: "Notifications", icon: Bell },
+    ],
+  },
+  {
+    label: "Administration",
+    items: [
+      { id: "tools", view: "tools", label: "Admin Tools", icon: SlidersHorizontal },
+      { id: "settings", view: "settings", label: "Platform Settings", icon: Settings },
+    ],
+  },
+];
+
+const ADMIN_VIEW_META = {
+  overview: {
+    group: "Overview",
+    title: "Command overview",
+    description: "Live platform performance, operational workload, and service health.",
+  },
+  activity: {
+    group: "Overview",
+    title: "Daily Activity",
+    description: "Scan momentum and account activity derived from live account records.",
+  },
+  analytics: {
+    group: "Overview",
+    title: "Performance Analytics",
+    description: "Published performance metrics and scanner adoption across the platform.",
+  },
+  revenue: {
+    group: "Financial Operations",
+    title: "Revenue & Transactions",
+    description: "All-time approved revenue and the complete payment request ledger.",
+  },
+  approvals: {
+    group: "Financial Operations",
+    title: "Payment Approvals",
+    description: "Review submitted receipts before access is granted or extended.",
+  },
+  plans: {
+    group: "Financial Operations",
+    title: "Subscription Plans",
+    description: "Control plan pricing, access periods, and checkout availability.",
+  },
+  recipients: {
+    group: "Financial Operations",
+    title: "Payment Recipients",
+    description: "Manage Binance Pay and wallet destinations used at checkout.",
+  },
+  "scanner-analytics": {
+    group: "AI Operations",
+    title: "AI Scanner Analytics",
+    description: "Usage depth, adoption, and top scanner accounts from loaded records.",
+  },
+  "scan-activity": {
+    group: "AI Operations",
+    title: "Scan Activity",
+    description: "The most recent scan recorded for each loaded account.",
+  },
+  monitoring: {
+    group: "AI Operations",
+    title: "System Monitoring",
+    description: "Service availability, response time, and live operational signals.",
+  },
+  emails: {
+    group: "Communication",
+    title: "Email Management",
+    description: "Automation controls, manual campaigns, and delivery history.",
+  },
+  "push-notifications": {
+    group: "Communication",
+    title: "Push Notifications",
+    description: "Send phone alerts to users and review delivery history.",
+  },
+  notifications: {
+    group: "Communication",
+    title: "Notifications",
+    description: "Actionable operational alerts generated from live admin data.",
+  },
+  tools: {
+    group: "Administration",
+    title: "Admin Tools",
+    description: "A focused launcher for every administrative workspace.",
+  },
+  settings: {
+    group: "Administration",
+    title: "Platform Settings",
+    description: "Subscription, payment, and public performance configuration.",
+  },
+};
+
+const USER_FILTER_META = {
+  All: {
+    title: "All Users",
+    description: "Search, review, and manage every registered account.",
+  },
+  Approved: {
+    title: "Active Subscribers",
+    description: "Accounts with active paid, admin, or manually granted access.",
+  },
+  Pending: {
+    title: "Pending Users",
+    description: "Accounts waiting for payment verification or access approval.",
+  },
+  Expired: {
+    title: "Expired Subscriptions",
+    description: "Accounts whose subscription period has ended.",
+  },
+  Admins: {
+    title: "Administrators",
+    description: "Accounts with administrative access to the platform.",
+  },
+};
+
+function getAdminViewMeta(view, filter) {
+  if (view === "users") {
+    const meta = USER_FILTER_META[filter] || USER_FILTER_META.All;
+    return {
+      group: "Customer Management",
+      title: meta.title,
+      description: meta.description,
+    };
+  }
+  return ADMIN_VIEW_META[view] || ADMIN_VIEW_META.overview;
+}
+
+function getActiveNavKey(view, filter) {
+  if (view !== "users") return view;
+  if (filter === "Approved") return "active-subscribers";
+  if (filter === "Pending") return "pending-users";
+  if (filter === "Expired") return "expired-users";
+  return "all-users";
+}
 
 const filters = ["All", "Approved", "Pending", "Expired", "Admins"];
 const ADMIN_USERS_PAGE_SIZE = 100;
@@ -93,7 +296,15 @@ function initials(user) {
     .join("");
 }
 
-export default function AdminDashboard({ fbUser, profile, apiUrl }) {
+export default function AdminDashboard({
+  fbUser,
+  profile,
+  apiUrl,
+  theme = "light",
+  toggleTheme,
+  onExit,
+  onSignOut,
+}) {
   const [users, setUsers] = useState([]);
   const [userTotal, setUserTotal] = useState(0);
   const [userNextCursor, setUserNextCursor] = useState("");
@@ -102,9 +313,10 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [overview, setOverview] = useState(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState("");
+  const [overviewUpdatedAt, setOverviewUpdatedAt] = useState(null);
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [userError, setUserError] = useState("");
-  const [health, setHealth] = useState({ status: "checking", latency: null, service: "" });
+  const [health, setHealth] = useState({ status: "checking", latency: null, service: "", checkedAt: null });
   const [healthLoading, setHealthLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [searchApplied, setSearchApplied] = useState("");
@@ -123,7 +335,11 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
   const [deleteConfirmation, setDeleteConfirmation] = useState(null);
   const [deletePhrase, setDeletePhrase] = useState("");
   const [actionNotice, setActionNotice] = useState("");
-  const [activeToolsTab, setActiveToolsTab] = useState("users");
+  const [activeView, setActiveView] = useState("overview");
+  const [adminSidebarOpen, setAdminSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef(null);
   const [pendingReview, setPendingReview] = useState(null);
   const [pendingReviewLoading, setPendingReviewLoading] = useState(false);
   const [pendingReviewBusy, setPendingReviewBusy] = useState(false);
@@ -273,6 +489,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
         cacheTtlMs: 20_000,
       });
       setOverview(data);
+      setOverviewUpdatedAt(new Date().toISOString());
     } catch (error) {
       logFrontendError("Failed to fetch admin overview", error);
       setOverviewError(getFriendlyErrorMessage(error, "The platform overview could not be loaded. Please try again."));
@@ -375,10 +592,20 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       const latency = Math.round(performance.now() - startedAt);
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(`Health check failed (${response.status}).`);
-      setHealth({ status: "online", latency, service: data.service || "Backend API" });
+      setHealth({
+        status: "online",
+        latency,
+        service: data.service || "Backend API",
+        checkedAt: new Date().toISOString(),
+      });
     } catch (error) {
       logFrontendError("Backend health check failed", error);
-      setHealth({ status: "offline", latency: Math.round(performance.now() - startedAt), service: "" });
+      setHealth({
+        status: "offline",
+        latency: Math.round(performance.now() - startedAt),
+        service: "",
+        checkedAt: new Date().toISOString(),
+      });
     } finally {
       setHealthLoading(false);
     }
@@ -524,6 +751,32 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
 
   useEffect(() => () => clearTimeout(emailSettingsStatusTimeout.current), []);
 
+  useEffect(() => {
+    if (!profileMenuOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (!profileMenuRef.current?.contains(event.target)) setProfileMenuOpen(false);
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") setProfileMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [profileMenuOpen]);
+
+  const adminModalOpen = Boolean(roleConfirmation || deleteConfirmation || pendingReview);
+  useEffect(() => {
+    if (!adminModalOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [adminModalOpen]);
+
   const normalizedSearch = search.trim();
   const searchActive = normalizedSearch.length > 0;
   const searchPending = searchActive && normalizedSearch !== searchApplied;
@@ -612,6 +865,70 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
       .slice(0, 6);
     return { approved, pending, scansToday, scanTotal, recent };
   }, [users]);
+
+  const userInsights = useMemo(() => {
+    const now = Date.now();
+    const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+    const regularUsers = users.filter((user) => user.role === "user");
+    const pendingUsers = regularUsers.filter((user) => user.subscriptionStatus === "pending_approval");
+    const expiredUsers = regularUsers.filter((user) => user.subscriptionStatus === "expired");
+    const activeUsers = regularUsers.filter((user) => user.subscriptionStatus === "active");
+    const lockedUsers = regularUsers.filter((user) =>
+      !["active", "pending_approval", "expired"].includes(user.subscriptionStatus)
+    );
+    const scanningUsers = users.filter((user) => (Number(user.scanCount) || 0) > 0);
+    const topScanners = [...scanningUsers]
+      .sort((a, b) => (Number(b.scanCount) || 0) - (Number(a.scanCount) || 0))
+      .slice(0, 5);
+    const recentScans = [...users]
+      .filter((user) => asDate(user.lastScanAt))
+      .sort((a, b) => asDate(b.lastScanAt) - asDate(a.lastScanAt));
+    const recentlyActive = users.filter((user) => {
+      const time = asDate(user.lastScanAt)?.getTime();
+      return time && time >= weekAgo && time <= now;
+    }).length;
+    const createdLastWeek = users.filter((user) => {
+      const time = asDate(user.createdAt)?.getTime();
+      return time && time >= weekAgo && time <= now;
+    }).length;
+    const dailyActivity = Array.from({ length: 7 }, (_, index) => {
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - (6 - index));
+      const nextDay = new Date(day);
+      nextDay.setDate(nextDay.getDate() + 1);
+      const count = users.filter((user) => {
+        const time = asDate(user.lastScanAt)?.getTime();
+        return time && time >= day.getTime() && time < nextDay.getTime();
+      }).length;
+      return {
+        key: day.toISOString(),
+        label: new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day),
+        fullLabel: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(day),
+        count,
+        isToday: index === 6,
+      };
+    });
+    return {
+      active: activeUsers.length,
+      pending: pendingUsers.length,
+      expired: expiredUsers.length,
+      locked: lockedUsers.length,
+      admins: users.filter((user) => user.role === "admin").length,
+      manualAccess: regularUsers.filter((user) => user.manualAccess === true).length,
+      scanning: scanningUsers.length,
+      powerScanners: scanningUsers.filter((user) => (Number(user.scanCount) || 0) >= 10).length,
+      recentlyActive,
+      createdLastWeek,
+      averageScans: scanningUsers.length
+        ? Math.round((metrics.scanTotal / scanningUsers.length) * 10) / 10
+        : 0,
+      topScanners,
+      recentScans,
+      dailyActivity,
+      pendingUsers,
+    };
+  }, [users, metrics.scanTotal]);
 
   const filteredUsers = useMemo(() => {
     return tableUsers.filter((user) => {
@@ -773,154 +1090,944 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
     typeof user.email === "string" && user.email.trim() && !user.deletionPending && !user.deleted
   );
 
-  return (
-    <section className="admin-dashboard">
-      <div className="admin-heading">
-        <div>
-          <p className="eyebrow">OPERATIONS</p>
-          <h1>System monitoring</h1>
-          <p className="muted">Service health, platform activity, and account access.</p>
-        </div>
-        <button className="button button-secondary"
-          onClick={() => Promise.all([refreshHealth(), loadOverview(true)])}
-          disabled={healthLoading || overviewLoading}>
-          {healthLoading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
-          Refresh status
-        </button>
-      </div>
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const adminFirstName = (profile?.displayName || "Administrator").trim().split(/\s+/)[0];
+  const viewMeta = getAdminViewMeta(activeView, filter);
+  const activeNavKey = getActiveNavKey(activeView, filter);
+  const pendingOrdersCount = Number(overview?.pendingOrders) || 0;
+  const platformSnapshot = overview?.platform || {};
+  const overviewUnavailable = overviewLoading && !overview;
+  const displayRegistered = platformSnapshot.registeredUsers ?? userTotal ?? users.length;
+  const displayActiveSubs = platformSnapshot.activeSubscriptions ?? metrics.approved;
+  const displayPendingApprovals = platformSnapshot.pendingApprovals ?? metrics.pending;
+  const displayTotalScans = platformSnapshot.aiChartScans ?? metrics.scanTotal;
+  const displayScansToday = platformSnapshot.activeScansToday ?? metrics.scansToday;
+  const loadedScopeNote = userTotal > users.length
+    ? `derived from the first ${users.length} of ${userTotal.toLocaleString()} loaded user records`
+    : `derived from ${users.length} loaded user records`;
 
-      <div className={`health-panel health-${health.status}`}>
-        <span className="health-indicator" />
-        <div className="health-copy">
-          <strong>
-            {health.status === "online"
-              ? "Platform services available"
-              : health.status === "offline"
-                ? "Platform services unavailable"
-                : "Checking platform services"}
-          </strong>
-          <span>
-            {health.status === "online"
-              ? "All services are responding"
-              : health.status === "offline"
-                ? "Please try again in a moment"
-                : "Service availability is being checked"}
-          </span>
-        </div>
-        <div className="health-latency">
-          <span>Response time</span>
-          <strong>{health.latency === null ? "--" : `${health.latency} ms`}</strong>
-        </div>
-      </div>
+  const openView = (view, nextFilter) => {
+    setActiveView(view);
+    if (typeof nextFilter === "string") setFilter(nextFilter);
+    setAdminSidebarOpen(false);
+    setProfileMenuOpen(false);
+    if (view === "emails" || view === "notifications") {
+      void loadEmailLogs();
+    }
+  };
 
-      <section className="admin-metric-section" aria-labelledby="admin-revenue-heading">
-        <div className="admin-metric-heading">
-          <h2 id="admin-revenue-heading">Revenue &amp; orders</h2>
-          <span>All-time approved payments · USD</span>
-        </div>
-        <div className="admin-revenue-grid">
-          <MetricCard icon={<DollarSign />} label="Total revenue"
-            value={overviewLoading || overviewError ? "—" : overview?.totalRevenueUsd ?? 0}
-            formatter={formatUsd} />
-          <MetricCard icon={<ShoppingCart />} label="Pending orders"
-            value={overviewLoading || overviewError ? "—" : overview?.pendingOrders ?? 0} />
-          <MetricCard icon={<Users />} label="Active subscribers"
-            value={overviewLoading || overviewError ? "—" : overview?.activeSubscribers ?? 0} />
-        </div>
-        {overviewError && <div className="inline-error" role="alert">{overviewError}</div>}
-      </section>
+  const handleExit = () => {
+    setProfileMenuOpen(false);
+    setAdminSidebarOpen(false);
+    onExit?.();
+  };
 
-      <section className="admin-metric-section" aria-labelledby="admin-activity-heading">
-        <div className="admin-metric-heading">
-          <h2 id="admin-activity-heading">Platform activity</h2>
-          <span>Current account and scan totals</span>
-        </div>
-        <div className="kpi-grid">
-          <MetricCard icon={<Users />} label="Registered users" value={overview?.platform?.registeredUsers ?? users.length} />
-          <MetricCard icon={<CheckCircle2 />} label="Active subscriptions" value={overview?.platform?.activeSubscriptions ?? metrics.approved} />
-          <MetricCard icon={<Clock3 />} label="Pending approvals" value={overview?.platform?.pendingApprovals ?? metrics.pending} />
-          <MetricCard icon={<Activity />} label="AI chart scans" value={overview?.platform?.aiChartScans ?? metrics.scanTotal} />
-          <MetricCard icon={<Activity />} label="Active scans today" value={overview?.platform?.activeScansToday ?? metrics.scansToday} />
-        </div>
-      </section>
+  const handleSignOut = () => {
+    setProfileMenuOpen(false);
+    setAdminSidebarOpen(false);
+    onSignOut?.();
+  };
 
-      <section className="panel activity-panel">
-        <div className="section-heading">
-          <div>
-            <h2>Recent system activity</h2>
-            <p className="muted">Most recently active users</p>
-          </div>
-        </div>
-        {metrics.recent.length ? (
-          <div className="activity-list">
-            {metrics.recent.map((user) => (
-              <div className="activity-item" key={user.uid}>
-                <Avatar user={user} />
-                <div className="activity-user">
-                  <strong>{user.displayName || "Trader"}</strong>
-                  <span>{formatDate(user.lastScanAt)}</span>
-                </div>
-                <span className="activity-scans tabular">{Number(user.scanCount) || 0} scans</span>
-                <StatusBadge approved={user.subscriptionStatus === "active"} />
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="empty-state">No scan activity recorded yet.</p>
-        )}
-      </section>
+  const renderAdminView = () => {
+    if (activeView === "overview") {
+      const compositionActive = overview ? displayActiveSubs : userInsights.active;
+      const compositionPending = overview ? displayPendingApprovals : userInsights.pending;
+      const compositionLocked = Math.max(0, displayRegistered - compositionActive - compositionPending);
+      const compositionBase = Math.max(1, compositionActive + compositionPending + compositionLocked);
+      const quickActions = [
+        {
+          view: "approvals",
+          icon: <ReceiptText />,
+          title: "Review payments",
+          text: pendingOrdersCount ? `${pendingOrdersCount} order${pendingOrdersCount === 1 ? "" : "s"} awaiting review` : "No pending payment orders",
+        },
+        {
+          view: "users",
+          filter: "All",
+          icon: <Users />,
+          title: "Manage users",
+          text: "Access, roles, and account records",
+        },
+        {
+          view: "scanner-analytics",
+          icon: <Zap />,
+          title: "Scanner analytics",
+          text: `${displayTotalScans.toLocaleString()} total AI chart scans`,
+        },
+        {
+          view: "notifications",
+          icon: <Bell />,
+          title: "Operational alerts",
+          text: "Live signals requiring attention",
+        },
+      ];
 
-      <section className="admin-tools">
-        <div className="admin-tools-heading">
-          <div>
-            <p className="eyebrow">MANAGE PLATFORM</p>
-            <h2>Admin tools</h2>
-          </div>
-        </div>
-        <div className="admin-tools-tabs" role="tablist" aria-label="Admin tools">
-          <button type="button" role="tab" aria-selected={activeToolsTab === "users"}
-            aria-controls="admin-tool-users" className={`admin-tools-tab ${activeToolsTab === "users" ? "selected" : ""}`}
-            onClick={() => setActiveToolsTab("users")}>User control</button>
-          <button type="button" role="tab" aria-selected={activeToolsTab === "payments"}
-            aria-controls="admin-tool-payments" className={`admin-tools-tab ${activeToolsTab === "payments" ? "selected" : ""}`}
-            onClick={() => setActiveToolsTab("payments")}>Binance payment recipients</button>
-          <button type="button" role="tab" aria-selected={activeToolsTab === "plans"}
-            aria-controls="admin-tool-plans" className={`admin-tools-tab ${activeToolsTab === "plans" ? "selected" : ""}`}
-            onClick={() => setActiveToolsTab("plans")}>Subscription settings</button>
-          <button type="button" role="tab" aria-selected={activeToolsTab === "metrics"}
-            aria-controls="admin-tool-metrics" className={`admin-tools-tab ${activeToolsTab === "metrics" ? "selected" : ""}`}
-            onClick={() => setActiveToolsTab("metrics")}>Performance metrics</button>
-          <button type="button" role="tab" aria-selected={activeToolsTab === "emails"}
-            aria-controls="admin-tool-emails" className={`admin-tools-tab ${activeToolsTab === "emails" ? "selected" : ""}`}
-            onClick={() => {
-              setActiveToolsTab("emails");
-              loadEmailLogs();
-            }}>Email management</button>
-        </div>
-
-        {activeToolsTab === "payments" && (
-          <div id="admin-tool-payments" role="tabpanel">
-            <AdminPayments fbUser={fbUser} apiUrl={apiUrl} onPaymentsUpdated={refreshAdminData} />
-          </div>
-        )}
-        {activeToolsTab === "plans" && (
-          <div id="admin-tool-plans" role="tabpanel">
-            <AdminSubscriptionSettings fbUser={fbUser} apiUrl={apiUrl} />
-          </div>
-        )}
-        {activeToolsTab === "metrics" && (
-          <div id="admin-tool-metrics" role="tabpanel">
-            <AdminPerformanceMetrics fbUser={fbUser} apiUrl={apiUrl} />
-          </div>
-        )}
-        {activeToolsTab === "emails" && (
-          <section id="admin-tool-emails" role="tabpanel" className="panel admin-email-panel">
-            <div className="section-heading">
-              <div>
-                <h2>Email management</h2>
-                <p className="muted">Send a message to one account or all users without an active subscription.</p>
+      return (
+        <div className="adm-view adm-view-overview">
+          <section className="adm-hero">
+            <div className="adm-hero-copy">
+              <p className="adm-kicker"><span />Live administration</p>
+              <h2>{greeting}, {adminFirstName}.</h2>
+              <p>Monitor revenue, access, AI scanning, and platform health from one operational command view.</p>
+              <div className="adm-hero-actions">
+                <button type="button" className="adm-btn adm-btn-primary" onClick={() => openView("approvals")}>
+                  <ReceiptText /> Review payments
+                  {pendingOrdersCount > 0 && <span className="adm-btn-count">{pendingOrdersCount}</span>}
+                </button>
+                <button type="button" className="adm-btn" onClick={() => openView("users", "All")}>
+                  <Users /> Manage users
+                </button>
               </div>
             </div>
+            <div className="adm-hero-status">
+              <div className="adm-hero-status-top">
+                <span className={`adm-status-dot ${health.status}`} />
+                <span>
+                  {health.status === "online"
+                    ? "Systems operational"
+                    : health.status === "offline"
+                      ? "Service check failed"
+                      : "Checking services"}
+                </span>
+              </div>
+              <strong>{health.latency === null ? "—" : `${health.latency} ms`}</strong>
+              <small>API response · {health.service || "Backend service"}</small>
+              <button
+                type="button"
+                className="adm-link-btn"
+                onClick={() => Promise.all([refreshHealth(), loadOverview(true)])}
+                disabled={healthLoading || overviewLoading}
+              >
+                {healthLoading ? <Loader2 className="spin" /> : <RefreshCw />}
+                Refresh live data
+              </button>
+            </div>
+          </section>
+
+          {overviewError && (
+            <div className="adm-alert" role="alert">
+              <AlertTriangle />
+              <span>{overviewError}</span>
+              <button type="button" onClick={() => loadOverview(true)} disabled={overviewLoading}>Retry</button>
+            </div>
+          )}
+
+          <section className="adm-kpi-grid" aria-label="Key platform indicators">
+            <AdminStatCard
+              icon={<DollarSign />}
+              label="Total revenue"
+              value={overviewError && !overview ? "—" : formatUsd(overview?.totalRevenueUsd ?? 0)}
+              hint="All-time approved payments · USD"
+              loading={overviewUnavailable}
+              featured
+            />
+            <AdminStatCard
+              icon={<ShoppingCart />}
+              label="Pending orders"
+              value={overviewError && !overview ? "—" : pendingOrdersCount.toLocaleString()}
+              hint="Orders awaiting receipt review"
+              loading={overviewUnavailable}
+            />
+            <AdminStatCard
+              icon={<UserCheck />}
+              label="Active subscribers"
+              value={displayActiveSubs.toLocaleString()}
+              hint="Current paid or approved access"
+              loading={overviewUnavailable && !users.length}
+            />
+            <AdminStatCard
+              icon={<Users />}
+              label="Registered users"
+              value={displayRegistered.toLocaleString()}
+              hint="All accounts on the platform"
+              loading={overviewUnavailable && !users.length}
+            />
+            <AdminStatCard
+              icon={<ScanLine />}
+              label="AI chart scans"
+              value={displayTotalScans.toLocaleString()}
+              hint="Lifetime recorded scans"
+              loading={overviewUnavailable && !users.length}
+            />
+            <AdminStatCard
+              icon={<Activity />}
+              label="Active scans today"
+              value={displayScansToday.toLocaleString()}
+              hint="Scanning activity in the last 24h"
+              loading={overviewUnavailable && !users.length}
+            />
+          </section>
+
+          <div className="adm-overview-grid">
+            <div className="adm-stack">
+              <section className="adm-panel">
+                <AdminPanelHeading
+                  eyebrow="Platform"
+                  title="Subscription composition"
+                  description={overview ? "Live snapshot from platform totals." : `Snapshot ${loadedScopeNote}.`}
+                  action={(
+                    <button type="button" className="adm-text-btn" onClick={() => openView("users", "All")}>
+                      View users <ArrowRight />
+                    </button>
+                  )}
+                />
+                <div className="adm-composition-figures">
+                  <div>
+                    <span>Registered</span>
+                    <strong className="tabular">{displayRegistered.toLocaleString()}</strong>
+                  </div>
+                  <div>
+                    <span>Active</span>
+                    <strong className="tabular">{compositionActive.toLocaleString()}</strong>
+                  </div>
+                  <div>
+                    <span>Pending</span>
+                    <strong className="tabular">{compositionPending.toLocaleString()}</strong>
+                  </div>
+                </div>
+                <div className="adm-composition-bar" aria-hidden="true">
+                  <span className="is-active" style={{ width: `${(compositionActive / compositionBase) * 100}%` }} />
+                  <span className="is-pending" style={{ width: `${(compositionPending / compositionBase) * 100}%` }} />
+                </div>
+                <div className="adm-legend">
+                  <span><i className="is-active" />Active access <strong>{compositionActive.toLocaleString()}</strong></span>
+                  <span><i className="is-pending" />Pending approvals <strong>{compositionPending.toLocaleString()}</strong></span>
+                  <span><i className="is-locked" />Other / locked <strong>{compositionLocked.toLocaleString()}</strong></span>
+                </div>
+              </section>
+
+              <section className="adm-panel">
+                <AdminPanelHeading
+                  eyebrow="Queue"
+                  title="Pending payment reviews"
+                  description="Accounts whose submitted receipt needs a decision."
+                  action={(
+                    <button type="button" className="adm-text-btn" onClick={() => openView("approvals")}>
+                      Open queue <ArrowRight />
+                    </button>
+                  )}
+                />
+                {userInsights.pendingUsers.length ? (
+                  <div className="adm-queue-list">
+                    {userInsights.pendingUsers.slice(0, 5).map((user) => (
+                      <div className="adm-queue-row" key={user.uid}>
+                        <Avatar user={user} />
+                        <div className="adm-queue-copy">
+                          <strong>{user.displayName || "Trader"}</strong>
+                          <span>{user.email || "Email unavailable"}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="adm-btn adm-btn-small adm-btn-ghost"
+                          onClick={() => openPendingReview(user)}
+                        >
+                          Review <ChevronRight />
+                        </button>
+                      </div>
+                    ))}
+                    {userInsights.pendingUsers.length > 5 && (
+                      <button type="button" className="adm-list-more" onClick={() => openView("users", "Pending")}>
+                        View all {userInsights.pendingUsers.length} pending users <ArrowRight />
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <AdminEmptyState
+                    icon={<CheckCircle2 />}
+                    title="Queue is clear"
+                    description="No pending payment approvals in the loaded user records."
+                  />
+                )}
+              </section>
+            </div>
+
+            <div className="adm-stack">
+              <section className="adm-panel">
+                <AdminPanelHeading
+                  eyebrow="Infrastructure"
+                  title="System status"
+                  description="Live checks from this admin session."
+                />
+                <div className="adm-system-card">
+                  <div className="adm-system-head">
+                    <span className={`adm-status-dot ${health.status}`} />
+                    <div>
+                      <strong>{health.status === "online" ? "API reachable" : health.status === "offline" ? "API unreachable" : "Checking API"}</strong>
+                      <span>{health.service || "Backend health endpoint"}</span>
+                    </div>
+                  </div>
+                  <div className="adm-system-metric">
+                    <span>Response time</span>
+                    <strong className="tabular">{health.latency === null ? "—" : `${health.latency} ms`}</strong>
+                  </div>
+                </div>
+                <div className="adm-status-list">
+                  <div><span>Health endpoint</span><strong>{health.status === "online" ? "Online" : health.status === "offline" ? "Offline" : "Checking"}</strong></div>
+                  <div><span>Admin overview API</span><strong>{overviewError ? "Error" : overviewLoading ? "Syncing" : "Connected"}</strong></div>
+                  <div><span>Last health check</span><strong>{health.checkedAt ? formatDate(health.checkedAt) : "Pending"}</strong></div>
+                </div>
+                <button
+                  type="button"
+                  className="adm-btn adm-btn-full"
+                  onClick={() => Promise.all([refreshHealth(), loadOverview(true)])}
+                  disabled={healthLoading || overviewLoading}
+                >
+                  {healthLoading || overviewLoading ? <Loader2 className="spin" /> : <RefreshCw />}
+                  Refresh status
+                </button>
+              </section>
+
+              <section className="adm-panel">
+                <AdminPanelHeading
+                  eyebrow="Activity"
+                  title="Recent system activity"
+                  description="Most recently active user accounts."
+                  action={(
+                    <button type="button" className="adm-text-btn" onClick={() => openView("scan-activity")}>
+                      View all <ArrowRight />
+                    </button>
+                  )}
+                />
+                {metrics.recent.length ? (
+                  <div className="adm-activity-list">
+                    {metrics.recent.map((user) => (
+                      <div className="adm-activity-row" key={user.uid}>
+                        <Avatar user={user} />
+                        <div className="adm-activity-copy">
+                          <strong>{user.displayName || "Trader"}</strong>
+                          <span>{formatDate(user.lastScanAt)}</span>
+                        </div>
+                        <span className="adm-activity-count tabular">{Number(user.scanCount) || 0} scans</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <AdminEmptyState
+                    icon={<Activity />}
+                    title="No scan activity yet"
+                    description="Recent scan activity will appear here once users run the scanner."
+                  />
+                )}
+              </section>
+            </div>
+          </div>
+
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="Shortcuts"
+              title="Quick actions"
+              description="Move directly to the operational areas that need attention."
+            />
+            <div className="adm-quick-grid">
+              {quickActions.map((action) => (
+                <button
+                  type="button"
+                  className="adm-quick-action"
+                  key={action.view}
+                  onClick={() => openView(action.view, action.filter)}
+                >
+                  <span className="adm-quick-icon">{action.icon}</span>
+                  <span className="adm-quick-copy">
+                    <strong>{action.title}</strong>
+                    <small>{action.text}</small>
+                  </span>
+                  <ArrowRight className="adm-quick-arrow" />
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      );
+    }
+
+    if (activeView === "activity") {
+      const maxDaily = Math.max(1, ...userInsights.dailyActivity.map((day) => day.count));
+      return (
+        <div className="adm-view">
+          <div className="adm-kpi-grid">
+            <AdminStatCard icon={<Activity />} label="Active scans today" value={displayScansToday.toLocaleString()} hint="Accounts scanned in the last 24h" loading={overviewUnavailable && !users.length} featured />
+            <AdminStatCard icon={<ScanLine />} label="Total chart scans" value={displayTotalScans.toLocaleString()} hint="Lifetime scanner volume" loading={overviewUnavailable && !users.length} />
+            <AdminStatCard icon={<Clock3 />} label="Active in last 7 days" value={userInsights.recentlyActive.toLocaleString()} hint={`Users with a recent scan · ${loadedScopeNote}`} />
+            <AdminStatCard icon={<Users />} label="New accounts in 7 days" value={userInsights.createdLastWeek.toLocaleString()} hint={`Registrations · ${loadedScopeNote}`} />
+          </div>
+
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="Last 7 days"
+              title="Daily scan activity"
+              description={`Users whose latest recorded scan falls on each day · ${loadedScopeNote}.`}
+              action={(
+                <button type="button" className="adm-icon-btn" onClick={() => Promise.all([loadUsers(true), loadOverview(true)])} disabled={loadingUsers || overviewLoading} aria-label="Refresh daily activity">
+                  {loadingUsers ? <Loader2 className="spin" /> : <RefreshCw />}
+                </button>
+              )}
+            />
+            {userInsights.recentScans.length ? (
+              <>
+                <div className="adm-bar-chart" aria-label="Daily scan activity for the last seven days">
+                  {userInsights.dailyActivity.map((day) => (
+                    <div className={`adm-bar-col ${day.isToday ? "is-today" : ""}`} key={day.key}>
+                      <span className="adm-bar-value tabular">{day.count}</span>
+                      <div className="adm-bar-track">
+                        <div className="adm-bar-fill" style={{ height: `${(day.count / maxDaily) * 100}%` }} />
+                      </div>
+                      <span className="adm-bar-label">{day.label}</span>
+                      <small>{day.fullLabel}</small>
+                    </div>
+                  ))}
+                </div>
+                <p className="adm-note">
+                  <AlertTriangle />
+                  Daily activity counts the most recent scan stored on each loaded account, not every scan event. Figures are {loadedScopeNote}.
+                </p>
+              </>
+            ) : (
+              <AdminEmptyState
+                icon={<BarChart3 />}
+                title="No scan activity to chart"
+                description="Activity bars appear after users complete AI chart scans."
+              />
+            )}
+          </section>
+
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="Latest events"
+              title="Recent scan activity"
+              description="The latest scan recorded for each account, ordered by recency."
+            />
+            {userInsights.recentScans.length ? (
+              <div className="adm-activity-list adm-activity-list-wide">
+                {userInsights.recentScans.slice(0, 10).map((user) => (
+                  <div className="adm-activity-row" key={user.uid}>
+                    <Avatar user={user} />
+                    <div className="adm-activity-copy">
+                      <strong>{user.displayName || "Trader"}</strong>
+                      <span>{user.email || "Email unavailable"}</span>
+                    </div>
+                    <span className="adm-activity-count tabular">{Number(user.scanCount) || 0} total scans</span>
+                    <span className="adm-activity-time">{formatDate(user.lastScanAt)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <AdminEmptyState icon={<ScanLine />} title="No recorded scans" description="Recent scan records will appear here." />
+            )}
+          </section>
+        </div>
+      );
+    }
+
+    if (activeView === "analytics") {
+      const maxScans = Math.max(1, ...userInsights.topScanners.map((user) => Number(user.scanCount) || 0));
+      return (
+        <div className="adm-view">
+          <div className="adm-kpi-grid">
+            <AdminStatCard icon={<ScanLine />} label="Accounts with scan history" value={userInsights.scanning.toLocaleString()} hint={`Loaded users who have scanned · ${loadedScopeNote}`} featured />
+            <AdminStatCard icon={<Gauge />} label="Average scans per scanner" value={userInsights.averageScans.toLocaleString()} hint="Scans divided by loaded scanning accounts" />
+            <AdminStatCard icon={<Zap />} label="Power scanners (10+ scans)" value={userInsights.powerScanners.toLocaleString()} hint="High-engagement loaded accounts" />
+            <AdminStatCard icon={<Activity />} label="Scanned in last 7 days" value={userInsights.recentlyActive.toLocaleString()} hint="Loaded accounts with recent scan activity" />
+          </div>
+
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="Scanner adoption"
+              title="Scan depth by loaded account"
+              description={`Top scanner accounts ranked by recorded scan count · ${loadedScopeNote}.`}
+              action={(
+                <button type="button" className="adm-text-btn" onClick={() => openView("scanner-analytics")}>
+                  Full scanner analytics <ArrowRight />
+                </button>
+              )}
+            />
+            {userInsights.topScanners.length ? (
+              <div className="adm-rank-list">
+                {userInsights.topScanners.map((user, index) => {
+                  const count = Number(user.scanCount) || 0;
+                  return (
+                    <div className="adm-rank-row" key={user.uid}>
+                      <span className="adm-rank-index tabular">{String(index + 1).padStart(2, "0")}</span>
+                      <Avatar user={user} />
+                      <div className="adm-rank-copy">
+                        <strong>{user.displayName || "Trader"}</strong>
+                        <span>{user.email || "Email unavailable"}</span>
+                      </div>
+                      <div className="adm-rank-bar" aria-hidden="true">
+                        <span style={{ width: `${(count / maxScans) * 100}%` }} />
+                      </div>
+                      <strong className="adm-rank-value tabular">{count.toLocaleString()}</strong>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <AdminEmptyState icon={<BarChart3 />} title="No scanner usage recorded" description="Usage rankings will appear once loaded accounts complete scans." />
+            )}
+          </section>
+
+          <AdminPerformanceMetrics fbUser={fbUser} apiUrl={apiUrl} />
+        </div>
+      );
+    }
+
+    if (activeView === "scanner-analytics") {
+      const maxScans = Math.max(1, ...userInsights.topScanners.map((user) => Number(user.scanCount) || 0));
+      const noScanUsers = Math.max(0, users.length - userInsights.scanning);
+      return (
+        <div className="adm-view">
+          <div className="adm-kpi-grid">
+            <AdminStatCard icon={<ScanLine />} label="AI chart scans" value={displayTotalScans.toLocaleString()} hint="Lifetime platform scan volume" loading={overviewUnavailable && !users.length} featured />
+            <AdminStatCard icon={<Activity />} label="Active scans today" value={displayScansToday.toLocaleString()} hint="Accounts scanned in the last 24h" loading={overviewUnavailable && !users.length} />
+            <AdminStatCard icon={<Users />} label="Loaded scanning accounts" value={userInsights.scanning.toLocaleString()} hint={loadedScopeNote} />
+            <AdminStatCard icon={<Gauge />} label="Average scans per scanner" value={userInsights.averageScans.toLocaleString()} hint="Across loaded accounts with scans" />
+          </div>
+
+          <div className="adm-two-col">
+            <section className="adm-panel">
+              <AdminPanelHeading
+                eyebrow="Leaderboard"
+                title="Top scanner accounts"
+                description={`Ranked by recorded scan count · ${loadedScopeNote}.`}
+              />
+              {userInsights.topScanners.length ? (
+                <div className="adm-rank-list">
+                  {userInsights.topScanners.map((user, index) => {
+                    const count = Number(user.scanCount) || 0;
+                    return (
+                      <div className="adm-rank-row" key={user.uid}>
+                        <span className="adm-rank-index tabular">{String(index + 1).padStart(2, "0")}</span>
+                        <Avatar user={user} />
+                        <div className="adm-rank-copy">
+                          <strong>{user.displayName || "Trader"}</strong>
+                          <span>{user.email || "Email unavailable"}</span>
+                        </div>
+                        <div className="adm-rank-bar" aria-hidden="true">
+                          <span style={{ width: `${(count / maxScans) * 100}%` }} />
+                        </div>
+                        <strong className="adm-rank-value tabular">{count.toLocaleString()}</strong>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <AdminEmptyState icon={<ScanLine />} title="No scanner usage recorded" description="Top accounts will appear after scans are completed." />
+              )}
+            </section>
+
+            <section className="adm-panel">
+              <AdminPanelHeading
+                eyebrow="Adoption"
+                title="Scanner engagement mix"
+                description={`Distribution across loaded accounts · ${loadedScopeNote}.`}
+              />
+              <div className="adm-meter-list">
+                <div className="adm-meter-row">
+                  <div><span>Power scanners</span><strong className="tabular">{userInsights.powerScanners.toLocaleString()}</strong></div>
+                  <div className="adm-meter-track"><span style={{ width: `${users.length ? (userInsights.powerScanners / users.length) * 100 : 0}%` }} /></div>
+                  <small>10 or more recorded scans</small>
+                </div>
+                <div className="adm-meter-row">
+                  <div><span>Active scanners</span><strong className="tabular">{Math.max(0, userInsights.scanning - userInsights.powerScanners).toLocaleString()}</strong></div>
+                  <div className="adm-meter-track"><span style={{ width: `${users.length ? (Math.max(0, userInsights.scanning - userInsights.powerScanners) / users.length) * 100 : 0}%` }} /></div>
+                  <small>1 to 9 recorded scans</small>
+                </div>
+                <div className="adm-meter-row">
+                  <div><span>No scans yet</span><strong className="tabular">{noScanUsers.toLocaleString()}</strong></div>
+                  <div className="adm-meter-track is-muted"><span style={{ width: `${users.length ? (noScanUsers / users.length) * 100 : 0}%` }} /></div>
+                  <small>Accounts without scanner activity</small>
+                </div>
+              </div>
+              <div className="adm-panel-actions">
+                <button type="button" className="adm-btn" onClick={() => openView("scan-activity")}>
+                  <ListChecks /> Open scan activity
+                </button>
+                <button type="button" className="adm-btn adm-btn-ghost" onClick={() => openView("users", "All")}>
+                  <Users /> Manage users
+                </button>
+              </div>
+            </section>
+          </div>
+        </div>
+      );
+    }
+
+    if (activeView === "scan-activity") {
+      return (
+        <div className="adm-view">
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="AI Operations"
+              title="Latest scan by account"
+              description={`Most recent scan recorded for each loaded account, ordered by recency · ${loadedScopeNote}.`}
+              action={(
+                <button type="button" className="adm-icon-btn" onClick={() => loadUsers(true)} disabled={loadingUsers} aria-label="Refresh scan activity">
+                  {loadingUsers ? <Loader2 className="spin" /> : <RefreshCw />}
+                </button>
+              )}
+            />
+            {userInsights.recentScans.length ? (
+              <div className="adm-table-wrap">
+                <table className="adm-data-table">
+                  <thead>
+                    <tr>
+                      <th>Account</th>
+                      <th>Scans</th>
+                      <th>Last scan</th>
+                      <th>Subscription</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {userInsights.recentScans.map((user) => (
+                      <tr key={user.uid}>
+                        <td><UserIdentity user={user} /></td>
+                        <td className="tabular">{Number(user.scanCount) || 0}</td>
+                        <td>{formatDate(user.lastScanAt)}</td>
+                        <td><SubscriptionDetail user={user} onReviewPayment={openPendingReview} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <AdminEmptyState icon={<ScanLine />} title="No scan activity recorded" description="Latest account scans will appear here once users run the chart scanner." />
+            )}
+            <p className="adm-note">
+              <AlertTriangle />
+              This workspace shows the latest scan stored on each loaded account. A full per-scan archive requires a dedicated history API.
+            </p>
+          </section>
+        </div>
+      );
+    }
+
+    if (activeView === "monitoring") {
+      const failedEmailCount = emailLogs.filter((entry) => entry.status === "failed").length;
+      const clientAlerts = [...new Set([
+        overviewError,
+        tableError,
+        health.status === "offline" ? "Backend health check failed." : "",
+        emailLogsError,
+        actionError,
+      ].filter(Boolean))];
+      const signalCount = [health.status === "offline", Boolean(overviewError), pendingOrdersCount > 0, userInsights.pending > 0, failedEmailCount > 0].filter(Boolean).length;
+      const latencyPercent = health.latency === null ? 0 : Math.min(100, Math.max(4, (health.latency / 500) * 100));
+      const statusLabel = health.status === "online" ? "Operational" : health.status === "offline" ? "Unavailable" : "Checking";
+      return (
+        <div className="adm-view">
+          <section className={`adm-health-hero is-${health.status}`}>
+            <div className="adm-health-hero-copy">
+              <div className="adm-health-hero-top">
+                <span className={`adm-status-dot ${health.status}`} />
+                <span>{health.status === "online" ? "Platform services available" : health.status === "offline" ? "Platform services unavailable" : "Checking platform services"}</span>
+              </div>
+              <h2>{health.status === "online" ? "All monitored services are responding." : health.status === "offline" ? "The backend health check did not respond." : "Running live service checks."}</h2>
+              <p>
+                {health.status === "online"
+                  ? "Health endpoint, admin overview data, and account directory are reachable from this session."
+                  : health.status === "offline"
+                    ? "Retry the health check. Existing admin data remains visible until the next refresh."
+                    : "Service availability is being verified against the live backend endpoint."}
+              </p>
+            </div>
+            <div className="adm-health-hero-metrics">
+              <div>
+                <span>Response time</span>
+                <strong className="tabular">{health.latency === null ? "—" : `${health.latency} ms`}</strong>
+              </div>
+              <div>
+                <span>Last checked</span>
+                <strong>{health.checkedAt ? formatDate(health.checkedAt) : "Pending"}</strong>
+              </div>
+              <button
+                type="button"
+                className="adm-btn adm-btn-primary"
+                onClick={() => Promise.all([refreshHealth(), loadOverview(true), loadUsers(true)])}
+                disabled={healthLoading || overviewLoading || loadingUsers}
+              >
+                {healthLoading ? <Loader2 className="spin" /> : <RefreshCw />}
+                Refresh checks
+              </button>
+            </div>
+          </section>
+
+          <div className="adm-kpi-grid">
+            <AdminStatCard icon={<Monitor />} label="Health endpoint" value={statusLabel} hint={health.service || "Backend service"} featured />
+            <AdminStatCard icon={<Gauge />} label="API response time" value={health.latency === null ? "—" : `${health.latency} ms`} hint="Measured from this browser" />
+            <AdminStatCard icon={<ReceiptText />} label="Pending orders" value={overviewError && !overview ? "—" : pendingOrdersCount.toLocaleString()} hint="Awaiting receipt review" loading={overviewUnavailable} />
+            <AdminStatCard icon={<AlertTriangle />} label="Active signals" value={signalCount.toLocaleString()} hint="Items requiring operator attention" />
+          </div>
+
+          <div className="adm-two-col">
+            <section className="adm-panel">
+              <AdminPanelHeading
+                eyebrow="Checks"
+                title="Operational checklist"
+                description="Status is derived only from live endpoints and loaded admin data."
+              />
+              <div className="adm-check-list">
+                <AdminCheckRow
+                  label="Backend health endpoint"
+                  detail={health.service ? `${health.service} · ${health.latency ?? "—"} ms` : "GET /api/health"}
+                  badge={statusLabel}
+                  tone={health.status === "online" ? "good" : health.status === "offline" ? "attention" : "neutral"}
+                />
+                <AdminCheckRow
+                  label="Admin overview API"
+                  detail={overviewError || (overviewUpdatedAt ? `Last synced ${formatDate(overviewUpdatedAt)}` : "Loading platform snapshot")}
+                  badge={overviewError ? "Error" : overviewLoading ? "Syncing" : "Connected"}
+                  tone={overviewError ? "attention" : overviewLoading ? "neutral" : "good"}
+                />
+                <AdminCheckRow
+                  label="User directory API"
+                  detail={userError || `${userTotal.toLocaleString()} accounts indexed`}
+                  badge={userError ? "Error" : loadingUsers ? "Syncing" : "Connected"}
+                  tone={userError ? "attention" : loadingUsers ? "neutral" : "good"}
+                />
+                <AdminCheckRow
+                  label="Payment review queue"
+                  detail={pendingOrdersCount ? `${pendingOrdersCount} order${pendingOrdersCount === 1 ? "" : "s"} awaiting a decision` : "No pending orders"}
+                  badge={pendingOrdersCount ? "Attention" : "Clear"}
+                  tone={pendingOrdersCount ? "attention" : "good"}
+                />
+                <AdminCheckRow
+                  label="Email delivery"
+                  detail={emailLogsError || (emailLogs.length ? `${emailLogs.length} recent delivery attempts loaded` : "Delivery history loads in Email Management")}
+                  badge={emailLogsError ? "Error" : emailLogsLoading ? "Loading" : emailLogs.length ? `${failedEmailCount} failed` : "Available"}
+                  tone={emailLogsError || failedEmailCount ? "attention" : "neutral"}
+                />
+              </div>
+            </section>
+
+            <section className="adm-panel">
+              <AdminPanelHeading
+                eyebrow="Latency"
+                title="Response time"
+                description="Measured from this browser to the backend health endpoint."
+              />
+              <div className="adm-latency-block">
+                <strong className="tabular">{health.latency === null ? "—" : health.latency}</strong>
+                <span>milliseconds</span>
+              </div>
+              <div className="adm-meter-track adm-latency-track" aria-hidden="true">
+                <span style={{ width: `${latencyPercent}%` }} />
+              </div>
+              <div className="adm-latency-scale"><span>0 ms</span><span>500 ms</span></div>
+              <div className="adm-mini-block">
+                <span>Current client alerts</span>
+                {clientAlerts.length ? (
+                  <ul>
+                    {clientAlerts.map((message) => <li key={message}>{message}</li>)}
+                  </ul>
+                ) : (
+                  <p>No active client-side alerts in this session.</p>
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
+      );
+    }
+
+    if (activeView === "revenue") {
+      return (
+        <div className="adm-view">
+          <div className="adm-kpi-grid adm-kpi-grid-3">
+            <AdminStatCard icon={<DollarSign />} label="Total revenue" value={overviewError && !overview ? "—" : formatUsd(overview?.totalRevenueUsd ?? 0)} hint="All-time approved payments · USD" loading={overviewUnavailable} featured />
+            <AdminStatCard icon={<ShoppingCart />} label="Pending orders" value={overviewError && !overview ? "—" : pendingOrdersCount.toLocaleString()} hint="Awaiting receipt review" loading={overviewUnavailable} />
+            <AdminStatCard icon={<UserCheck />} label="Active subscribers" value={displayActiveSubs.toLocaleString()} hint="Current paid or approved access" loading={overviewUnavailable && !users.length} />
+          </div>
+          <AdminPayments
+            key="revenue-ledger"
+            fbUser={fbUser}
+            apiUrl={apiUrl}
+            onPaymentsUpdated={refreshAdminData}
+            initialFilter="all"
+            showRecipientSettings={false}
+            heading="Revenue & transactions"
+            description="Complete payment request ledger. All-time revenue counts approved payments only."
+          />
+        </div>
+      );
+    }
+
+    if (activeView === "approvals") {
+      return (
+        <div className="adm-view">
+          <div className="adm-kpi-grid adm-kpi-grid-3">
+            <AdminStatCard icon={<ReceiptText />} label="Pending orders" value={overviewError && !overview ? "—" : pendingOrdersCount.toLocaleString()} hint="Awaiting receipt review" loading={overviewUnavailable} featured />
+            <AdminStatCard icon={<Clock3 />} label="Pending user accounts" value={userInsights.pending.toLocaleString()} hint={`Loaded records awaiting approval · ${loadedScopeNote}`} />
+            <AdminStatCard icon={<UserCheck />} label="Active subscribers" value={displayActiveSubs.toLocaleString()} hint="Current paid or approved access" loading={overviewUnavailable && !users.length} />
+          </div>
+          <AdminPayments
+            key="approval-queue"
+            fbUser={fbUser}
+            apiUrl={apiUrl}
+            onPaymentsUpdated={refreshAdminData}
+            initialFilter="pending"
+            showRecipientSettings={false}
+            heading="Payment approvals"
+            description="Review submitted receipts before changing a user’s scanning access."
+          />
+        </div>
+      );
+    }
+
+    if (activeView === "plans") {
+      return (
+        <div className="adm-view">
+          <AdminSubscriptionSettings fbUser={fbUser} apiUrl={apiUrl} />
+        </div>
+      );
+    }
+
+    if (activeView === "recipients") {
+      return (
+        <div className="adm-view">
+          <section className="adm-panel adm-recipient-view">
+            <AdminPanelHeading
+              eyebrow="Financial Operations"
+              title="Payment recipients"
+              description="Manage the Binance Pay and wallet destinations used for manual checkout."
+            />
+            <PaymentRecipientSettings fbUser={fbUser} apiUrl={apiUrl} />
+          </section>
+        </div>
+      );
+    }
+
+    if (activeView === "users") {
+      const meta = USER_FILTER_META[filter] || USER_FILTER_META.All;
+      return (
+        <div className="adm-view">
+          <section className="panel users-panel adm-panel">
+            <div className="adm-panel-head adm-users-head">
+              <div>
+                <p className="adm-kicker">Customer management</p>
+                <h2>{meta.title}</h2>
+                <p className="adm-muted">{meta.description}</p>
+              </div>
+              <label className="search-field">
+                <Search className="icon" />
+                <input
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Search name, email, or WhatsApp"
+                  aria-label="Search users by name, email, or WhatsApp"
+                />
+              </label>
+            </div>
+
+            <div className="filter-tabs" role="tablist" aria-label="Filter users">
+              {filters.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === item}
+                  className={`filter-tab ${filter === item ? "selected" : ""}`}
+                  onClick={() => setFilter(item)}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+
+            {tableError && <div className="inline-error" role="alert">{tableError}</div>}
+            {actionError && <div className="inline-error" role="alert">{actionError}</div>}
+            {actionNotice && <div className="inline-success" role="status">{actionNotice}</div>}
+            {tableLoading ? (
+              <div className="loading-state">
+                <Loader2 className="icon spin" /> {searchActive ? "Searching users…" : "Loading users…"}
+              </div>
+            ) : (
+              <>
+                <div className="user-table-wrap">
+                  <table className="user-table">
+                    <thead>
+                      <tr>
+                        <th>User</th><th>WhatsApp</th><th>Role</th><th>Scans</th><th>Last scan</th>
+                        <th>Created</th><th>Subscription</th><th className="align-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredUsers.map((user) => (
+                        <UserRow
+                          key={user.uid}
+                          user={user}
+                          self={isSelf(user)}
+                          busy={busyUsers.has(user.uid)}
+                          onToggleAccess={toggleAccess}
+                          onChangeRole={(target) => setRoleConfirmation({ user, role: target })}
+                          onDeleteUser={requestUserDeletion}
+                          onReviewPayment={openPendingReview}
+                          onToggleManualAccess={toggleManualAccess}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="user-cards">
+                  {filteredUsers.map((user) => (
+                    <UserCard
+                      key={user.uid}
+                      user={user}
+                      self={isSelf(user)}
+                      busy={busyUsers.has(user.uid)}
+                      onToggleAccess={toggleAccess}
+                      onChangeRole={(target) => setRoleConfirmation({ user, role: target })}
+                      onDeleteUser={requestUserDeletion}
+                      onReviewPayment={openPendingReview}
+                      onToggleManualAccess={toggleManualAccess}
+                    />
+                  ))}
+                </div>
+                {!filteredUsers.length && filter === "Expired" && (tableLoadingMore || loadingExpiredUsers) ? (
+                  <div className="loading-state"><Loader2 className="icon spin" /> Loading expired users...</div>
+                ) : !filteredUsers.length && !tableError && (
+                  <AdminEmptyState
+                    icon={<Users />}
+                    title="No matching accounts"
+                    description={searchActive ? `No users found for "${searchApplied || normalizedSearch}".` : "No users match this filter."}
+                  />
+                )}
+                <div className="adm-users-footer">
+                  <span className="adm-muted">
+                    Showing {filteredUsers.length} of {tableTotal} {searchActive ? "matching users" : "users"}
+                  </span>
+                  {tableHasMore && (
+                    <button
+                      type="button"
+                      className="adm-btn adm-btn-small"
+                      onClick={searchActive ? loadMoreSearchUsers : loadMoreUsers}
+                      disabled={tableLoadingMore}
+                    >
+                      {tableLoadingMore ? <Loader2 className="spin" /> : null}
+                      {tableLoadingMore ? "Loading…" : searchActive ? "Load more matches" : "Load more users"}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      );
+    }
+
+    if (activeView === "emails") {
+      return (
+        <div className="adm-view">
+          <section id="admin-tool-emails" role="tabpanel" className="panel admin-email-panel adm-panel">
+            <AdminPanelHeading
+              eyebrow="Communication"
+              title="Email center"
+              description="Send a message to one account or all users without an active subscription."
+              action={(
+                <button type="button" className="adm-icon-btn" aria-label="Refresh email history" onClick={() => loadEmailLogs(undefined, true)} disabled={emailLogsLoading}>
+                  {emailLogsLoading ? <Loader2 className="spin" /> : <RefreshCw />}
+                </button>
+              )}
+            />
             <section className="email-automation-card" aria-labelledby="email-automation-title">
               <div className="email-automation-heading">
                 <div>
@@ -1031,9 +2138,9 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                       {emailLogCampaignId ? "All delivery results for the latest bulk email." : "Latest 100 send attempts."}
                     </p>
                   </div>
-                  <button type="button" className="icon-button" aria-label="Refresh email history"
+                  <button type="button" className="adm-icon-btn" aria-label="Refresh email history"
                     onClick={() => loadEmailLogs(undefined, true)} disabled={emailLogsLoading}>
-                    {emailLogsLoading ? <Loader2 className="icon spin" /> : <RefreshCw className="icon" />}
+                    {emailLogsLoading ? <Loader2 className="spin" /> : <RefreshCw />}
                   </button>
                 </div>
                 {emailLogsError && <div className="inline-error" role="alert">{emailLogsError}</div>}
@@ -1059,126 +2166,546 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
               </section>
             </div>
           </section>
-        )}
-
-      {activeToolsTab === "users" && (<section id="admin-tool-users" role="tabpanel" className="panel users-panel">
-        <div className="section-heading users-heading">
-          <div>
-            <h2>User control</h2>
-            <p className="muted">Manage account access and administrator roles.</p>
-          </div>
-          <label className="search-field">
-            <Search className="icon" />
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search name, email, or WhatsApp"
-              aria-label="Search users by name, email, or WhatsApp"
-            />
-          </label>
         </div>
+      );
+    }
 
-        <div className="filter-tabs" role="tablist" aria-label="Filter users">
-          {filters.map((item) => (
-            <button
-              key={item}
-              role="tab"
-              aria-selected={filter === item}
-              className={`filter-tab ${filter === item ? "selected" : ""}`}
-              onClick={() => setFilter(item)}
-            >
-              {item}
-            </button>
-          ))}
+    if (activeView === "push-notifications") {
+      return (
+        <div className="adm-view">
+          <AdminPushNotifications fbUser={fbUser} apiUrl={apiUrl} users={users} />
         </div>
+      );
+    }
 
-        {tableError && <div className="inline-error">{tableError}</div>}
-        {actionError && <div className="inline-error">{actionError}</div>}
-        {actionNotice && <div className="inline-success" role="status">{actionNotice}</div>}
-        {tableLoading ? (
-          <div className="loading-state">
-            <Loader2 className="icon spin" /> {searchActive ? "Searching users…" : "Loading users…"}
-          </div>
-        ) : (
-          <>
-            <div className="user-table-wrap">
-              <table className="user-table">
-                <thead>
-                  <tr>
-                    <th>User</th><th>WhatsApp</th><th>Role</th><th>Scans</th><th>Last scan</th>
-                    <th>Created</th><th>Subscription</th><th className="align-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredUsers.map((user) => (
-                    <UserRow
-                      key={user.uid}
-                      user={user}
-                      self={isSelf(user)}
-                      busy={busyUsers.has(user.uid)}
-                      onToggleAccess={toggleAccess}
-                      onChangeRole={(target) =>
-                        setRoleConfirmation({ user, role: target })
-                      }
-                      onDeleteUser={requestUserDeletion}
-                      onReviewPayment={openPendingReview}
-                      onToggleManualAccess={toggleManualAccess}
-                    />
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="user-cards">
-              {filteredUsers.map((user) => (
-                <UserCard
-                  key={user.uid}
-                  user={user}
-                  self={isSelf(user)}
-                  busy={busyUsers.has(user.uid)}
-                  onToggleAccess={toggleAccess}
-                  onChangeRole={(target) => setRoleConfirmation({ user, role: target })}
-                  onDeleteUser={requestUserDeletion}
-                  onReviewPayment={openPendingReview}
-                  onToggleManualAccess={toggleManualAccess}
-                />
-              ))}
-            </div>
-            {!filteredUsers.length && filter === "Expired" && (tableLoadingMore || loadingExpiredUsers) ? (
-              <div className="loading-state"><Loader2 className="icon spin" /> Loading expired users...</div>
-            ) : !filteredUsers.length && !tableError && (
-              <p className="empty-state">
-                {searchActive
-                  ? `No users found for "${searchApplied || normalizedSearch}".`
-                  : "No users match this search."}
-              </p>
-            )}
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "10px", marginTop: "12px" }}>
-              <span className="muted">
-                Showing {tableUsers.length} of {tableTotal} {searchActive ? "matching users" : "users"}
-              </span>
-              {tableHasMore && (
+    if (activeView === "notifications") {
+      const failedEmailCount = emailLogs.filter((entry) => entry.status === "failed").length;
+      const notifications = [];
+      if (health.status === "offline") {
+        notifications.push({
+          id: "health",
+          tone: "attention",
+          icon: <Monitor />,
+          title: "Backend health check failed",
+          detail: "The platform health endpoint did not respond from this browser session.",
+          action: "Open monitoring",
+          view: "monitoring",
+        });
+      }
+      if (overviewError) {
+        notifications.push({
+          id: "overview",
+          tone: "attention",
+          icon: <AlertTriangle />,
+          title: "Admin overview data could not be refreshed",
+          detail: overviewError,
+          action: "Open monitoring",
+          view: "monitoring",
+        });
+      }
+      if (pendingOrdersCount > 0) {
+        notifications.push({
+          id: "orders",
+          tone: "attention",
+          icon: <ReceiptText />,
+          title: `${pendingOrdersCount} payment order${pendingOrdersCount === 1 ? "" : "s"} awaiting review`,
+          detail: "Submitted receipts are waiting for an approval or rejection decision.",
+          action: "Open approval queue",
+          view: "approvals",
+        });
+      }
+      if (userInsights.pending > 0) {
+        notifications.push({
+          id: "users",
+          tone: "attention",
+          icon: <Clock3 />,
+          title: `${userInsights.pending} user account${userInsights.pending === 1 ? "" : "s"} pending approval`,
+          detail: `Pending user records in the loaded directory · ${loadedScopeNote}.`,
+          action: "Open pending users",
+          view: "users",
+          filter: "Pending",
+        });
+      }
+      if (failedEmailCount > 0) {
+        notifications.push({
+          id: "email-failed",
+          tone: "attention",
+          icon: <Mail />,
+          title: `${failedEmailCount} recent email delivery attempt${failedEmailCount === 1 ? "" : "s"} failed`,
+          detail: "Open Email Management to inspect the failed recipient and error detail.",
+          action: "Open email center",
+          view: "emails",
+        });
+      }
+      if (emailLogsError) {
+        notifications.push({
+          id: "email-log-error",
+          tone: "attention",
+          icon: <AlertTriangle />,
+          title: "Email delivery history could not be loaded",
+          detail: emailLogsError,
+          action: "Retry email history",
+          view: "emails",
+        });
+      }
+      const sentEmailCount = emailLogs.filter((entry) => entry.status === "sent").length;
+      return (
+        <div className="adm-view">
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="Live alerts"
+              title="Operational notifications"
+              description="Generated from current platform signals. No placeholder alerts."
+              action={(
                 <button
                   type="button"
-                  className="button button-secondary button-small"
-                  onClick={searchActive ? loadMoreSearchUsers : loadMoreUsers}
-                  disabled={tableLoadingMore}
+                  className="adm-icon-btn"
+                  onClick={() => Promise.all([refreshHealth(), loadOverview(true), loadEmailLogs(undefined, true)])}
+                  disabled={healthLoading || overviewLoading || emailLogsLoading}
+                  aria-label="Refresh notifications"
                 >
-                  {tableLoadingMore ? <Loader2 className="icon spin" /> : null}
-                  {tableLoadingMore ? "Loading…" : searchActive ? "Load more matches" : "Load more users"}
+                  {healthLoading || overviewLoading || emailLogsLoading ? <Loader2 className="spin" /> : <RefreshCw />}
                 </button>
               )}
+            />
+            {notifications.length ? (
+              <div className="adm-notification-list">
+                {notifications.map((item) => (
+                  <article className="adm-notification-row" key={item.id}>
+                    <span className="adm-notification-icon">{item.icon}</span>
+                    <div className="adm-notification-copy">
+                      <strong>{item.title}</strong>
+                      <p>{item.detail}</p>
+                    </div>
+                    <button type="button" className="adm-btn adm-btn-small adm-btn-ghost" onClick={() => openView(item.view, item.filter)}>
+                      {item.action} <ChevronRight />
+                    </button>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <AdminEmptyState
+                icon={<CheckCircle2 />}
+                title="No active alerts"
+                description="Payments, access, email delivery, and service health show no immediate issues."
+              />
+            )}
+          </section>
+
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="Email delivery"
+              title="Recent delivery snapshot"
+              description="Latest attempts from the existing email log endpoint."
+              action={(
+                <button type="button" className="adm-text-btn" onClick={() => openView("emails")}>
+                  Open email center <ArrowRight />
+                </button>
+              )}
+            />
+            {emailLogsLoading && !emailLogs.length ? (
+              <div className="loading-state"><Loader2 className="icon spin" /> Loading email delivery history…</div>
+            ) : emailLogs.length ? (
+              <>
+                <div className="adm-composition-figures adm-composition-figures-3">
+                  <div><span>Loaded attempts</span><strong className="tabular">{emailLogs.length.toLocaleString()}</strong></div>
+                  <div><span>Delivered</span><strong className="tabular">{sentEmailCount.toLocaleString()}</strong></div>
+                  <div><span>Failed</span><strong className="tabular">{failedEmailCount.toLocaleString()}</strong></div>
+                </div>
+                <div className="adm-notification-list adm-notification-list-compact">
+                  {emailLogs.slice(0, 5).map((entry) => (
+                    <div className="adm-notification-row" key={entry.id}>
+                      <span className="adm-notification-icon"><Mail /></span>
+                      <div className="adm-notification-copy">
+                        <strong>{entry.subject || "Email notification"}</strong>
+                        <p>{entry.recipientEmail} · {formatDate(entry.sentAt || entry.attemptedAt)}</p>
+                      </div>
+                      <span className={`adm-email-pill ${entry.status}`}>{entry.status}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : emailLogsError ? (
+              <div className="inline-error" role="alert">{emailLogsError}</div>
+            ) : (
+              <AdminEmptyState icon={<Mail />} title="No email attempts recorded" description="Delivery attempts will appear here after automatic or manual emails are sent." />
+            )}
+          </section>
+        </div>
+      );
+    }
+
+    if (activeView === "tools") {
+      const toolCards = [
+        {
+          view: "users",
+          filter: "All",
+          icon: <Users />,
+          title: "User management",
+          description: "Search accounts, manage access, change roles, and review free tester access.",
+          meta: `${userTotal.toLocaleString()} registered accounts`,
+          action: "Open users",
+        },
+        {
+          view: "approvals",
+          icon: <ReceiptText />,
+          title: "Payment approvals",
+          description: "Inspect submitted receipts and approve or reject pending payments.",
+          meta: `${pendingOrdersCount} pending order${pendingOrdersCount === 1 ? "" : "s"}`,
+          action: "Open approvals",
+        },
+        {
+          view: "revenue",
+          icon: <DollarSign />,
+          title: "Revenue & transactions",
+          description: "Review all-time approved revenue and the complete payment ledger.",
+          meta: overviewError && !overview ? "Overview unavailable" : `${formatUsd(overview?.totalRevenueUsd ?? 0)} approved`,
+          action: "Open revenue",
+        },
+        {
+          view: "recipients",
+          icon: <Wallet />,
+          title: "Payment recipients",
+          description: "Update Binance Pay details and wallet networks used by checkout.",
+          meta: "Binance Pay & wallet routing",
+          action: "Open recipients",
+        },
+        {
+          view: "plans",
+          icon: <CreditCard />,
+          title: "Subscription plans",
+          description: "Control plan names, prices, access periods, and enabled plans.",
+          meta: "Pricing & access periods",
+          action: "Open plans",
+        },
+        {
+          view: "emails",
+          icon: <Mail />,
+          title: "Email management",
+          description: "Toggle automation, send campaigns, and review delivery history.",
+          meta: "Automation, campaigns & delivery logs",
+          action: "Open email center",
+        },
+        {
+          view: "push-notifications",
+          icon: <BellRing />,
+          title: "Push notifications",
+          description: "Send phone alerts to users and review delivery history.",
+          meta: "Phone alerts & broadcast history",
+          action: "Open push notifications",
+        },
+        {
+          view: "analytics",
+          icon: <BarChart3 />,
+          title: "Performance analytics",
+          description: "Publish measured results and inspect scanner usage depth.",
+          meta: "Public metrics & scanner adoption",
+          action: "Open analytics",
+        },
+        {
+          view: "monitoring",
+          icon: <Monitor />,
+          title: "System monitoring",
+          description: "Check service availability, latency, and live operational signals.",
+          meta: health.status === "online" ? "Health endpoint online" : health.status === "offline" ? "Health endpoint offline" : "Health check pending",
+          action: "Open monitoring",
+        },
+      ];
+      return (
+        <div className="adm-view">
+          <section className="adm-panel adm-tools-intro">
+            <div>
+              <p className="adm-kicker"><span />Administration</p>
+              <h2>One control surface for every platform operation.</h2>
+              <p>Open a workspace below. Each tool uses the existing administrative permissions, audit rules, and live data sources.</p>
             </div>
-          </>
-        )}
-      </section>)}
-      </section>
+            <div className="adm-tools-summary">
+              <div><span>Accounts</span><strong className="tabular">{userTotal.toLocaleString()}</strong></div>
+              <div><span>Pending orders</span><strong className="tabular">{pendingOrdersCount.toLocaleString()}</strong></div>
+              <div><span>Service</span><strong>{health.status === "online" ? "Online" : health.status === "offline" ? "Offline" : "Checking"}</strong></div>
+            </div>
+          </section>
+
+          <div className="adm-tool-grid">
+            {toolCards.map((tool) => (
+              <button
+                type="button"
+                className="adm-tool-card"
+                key={tool.view}
+                onClick={() => openView(tool.view, tool.filter)}
+              >
+                <span className="adm-tool-icon">{tool.icon}</span>
+                <span className="adm-tool-copy">
+                  <strong>{tool.title}</strong>
+                  <p>{tool.description}</p>
+                  <small>{tool.meta}</small>
+                </span>
+                <span className="adm-tool-action">{tool.action} <ArrowRight /></span>
+              </button>
+            ))}
+          </div>
+
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="Access snapshot"
+              title="Account distribution"
+              description={`Current status mix across loaded user records · ${loadedScopeNote}.`}
+            />
+            <div className="adm-access-grid">
+              <button type="button" onClick={() => openView("users", "Approved")}>
+                <span>Active subscribers</span><strong className="tabular">{userInsights.active.toLocaleString()}</strong><small>Open segment <ArrowRight /></small>
+              </button>
+              <button type="button" onClick={() => openView("users", "Pending")}>
+                <span>Pending users</span><strong className="tabular">{userInsights.pending.toLocaleString()}</strong><small>Open segment <ArrowRight /></small>
+              </button>
+              <button type="button" onClick={() => openView("users", "Expired")}>
+                <span>Expired subscriptions</span><strong className="tabular">{userInsights.expired.toLocaleString()}</strong><small>Open segment <ArrowRight /></small>
+              </button>
+              <button type="button" onClick={() => openView("users", "Admins")}>
+                <span>Administrators</span><strong className="tabular">{userInsights.admins.toLocaleString()}</strong><small>Open segment <ArrowRight /></small>
+              </button>
+            </div>
+          </section>
+        </div>
+      );
+    }
+
+    if (activeView === "settings") {
+      return (
+        <div className="adm-view">
+          <section className="adm-panel">
+            <AdminPanelHeading
+              eyebrow="Configuration"
+              title="Platform settings"
+              description="Live configuration that controls checkout, payment instructions, and published performance."
+            />
+            <div className="adm-settings-links">
+              <button type="button" onClick={() => openView("recipients")}>
+                <span className="adm-quick-icon"><Wallet /></span>
+                <span><strong>Payment recipients</strong><small>Binance Pay email, Pay ID, and wallet networks</small></span>
+                <ArrowRight />
+              </button>
+              <button type="button" onClick={() => openView("emails")}>
+                <span className="adm-quick-icon"><Mail /></span>
+                <span><strong>Email automation</strong><small>Welcome, admin alert, and follow-up controls</small></span>
+                <ArrowRight />
+              </button>
+              <button type="button" onClick={() => openView("notifications")}>
+                <span className="adm-quick-icon"><Bell /></span>
+                <span><strong>Operational alerts</strong><small>Live queue, delivery, and health notifications</small></span>
+                <ArrowRight />
+              </button>
+            </div>
+          </section>
+          <AdminSubscriptionSettings fbUser={fbUser} apiUrl={apiUrl} />
+          <AdminPerformanceMetrics fbUser={fbUser} apiUrl={apiUrl} />
+        </div>
+      );
+    }
+
+    return null;
+  };
+
+  return (
+    <div
+      className={`adm-shell ${sidebarCollapsed ? "is-collapsed" : ""} ${adminSidebarOpen ? "is-sidebar-open" : ""}`}
+      data-admin-theme={theme === "dark" ? "dark" : "light"}
+    >
+      <a className="adm-skip-link" href="#admin-main-content">Skip to admin content</a>
+      <aside className="adm-sidebar" id="admin-sidebar" aria-label="Admin navigation">
+        <div className="adm-sidebar-head">
+          <button type="button" className="adm-brand" onClick={() => openView("overview")} title="Admin overview">
+            <img src="/logo.png" alt="" className="adm-brand-logo" />
+            <span className="adm-brand-copy">
+              <strong>SMART-KORAFX</strong>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="adm-collapse-btn"
+            onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+            aria-label={sidebarCollapsed ? "Expand admin navigation" : "Collapse admin navigation"}
+            aria-expanded={!sidebarCollapsed}
+            aria-controls="admin-sidebar"
+          >
+            {sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+          </button>
+        </div>
+
+        <nav className="adm-sidebar-scroll" aria-label="Admin sections">
+          {ADMIN_NAV_GROUPS.map((group) => (
+            <div className="adm-nav-group" key={group.label}>
+              <p className="adm-nav-label">{group.label}</p>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeNavKey === item.id;
+                return (
+                  <button
+                    type="button"
+                    key={item.id}
+                    className={`adm-nav-item ${active ? "is-active" : ""}`}
+                    onClick={() => openView(item.view, item.filter)}
+                    aria-current={active ? "page" : undefined}
+                    title={sidebarCollapsed ? item.label : undefined}
+                  >
+                    <Icon className="adm-nav-icon" aria-hidden="true" />
+                    <span className="adm-nav-text">{item.label}</span>
+                    {item.id === "approvals" && pendingOrdersCount > 0 && (
+                      <span className="adm-nav-count">{pendingOrdersCount}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        <div className="adm-sidebar-foot">
+          <div className={`adm-sidebar-health is-${health.status}`}>
+            <span className={`adm-status-dot ${health.status}`} />
+            <div>
+              <strong>{health.status === "online" ? "Systems operational" : health.status === "offline" ? "Service check failed" : "Checking service"}</strong>
+              <small>{health.latency === null ? "Live monitoring" : `${health.latency} ms response`}</small>
+            </div>
+          </div>
+          <button type="button" className="adm-sidebar-exit" onClick={handleExit}>
+            <LogOut aria-hidden="true" />
+            <span>Back to workspace</span>
+          </button>
+        </div>
+      </aside>
+
+      {adminSidebarOpen && (
+        <button
+          type="button"
+          className="adm-sidebar-backdrop"
+          onClick={() => setAdminSidebarOpen(false)}
+          aria-label="Close admin navigation"
+        />
+      )}
+
+      <div className="adm-main">
+        <header className="adm-topbar">
+          <div className="adm-topbar-heading">
+            <button
+              type="button"
+              className="adm-icon-btn adm-mobile-menu"
+              onClick={() => setAdminSidebarOpen((open) => !open)}
+              aria-label={adminSidebarOpen ? "Close admin navigation" : "Open admin navigation"}
+              aria-expanded={adminSidebarOpen}
+              aria-controls="admin-sidebar"
+            >
+              {adminSidebarOpen ? <X /> : <Menu />}
+            </button>
+            <div>
+              <p>{viewMeta.group}</p>
+              <h1>{viewMeta.title}</h1>
+            </div>
+          </div>
+
+          <label className="adm-global-search">
+            <Search aria-hidden="true" />
+            <input
+              value={search}
+              onChange={(event) => {
+                const nextSearch = event.target.value;
+                setSearch(nextSearch);
+                if (nextSearch.trim() && activeView !== "users") {
+                  setFilter("All");
+                  setActiveView("users");
+                  setAdminSidebarOpen(false);
+                }
+              }}
+              placeholder="Search users by name, email, or WhatsApp"
+              aria-label="Global user search"
+            />
+            {search && (
+              <button type="button" className="adm-search-clear" onClick={() => setSearch("")} aria-label="Clear user search">
+                <X />
+              </button>
+            )}
+          </label>
+
+          <div className="adm-topbar-actions">
+            <button
+              type="button"
+              className="adm-icon-btn adm-bell"
+              onClick={() => openView("notifications")}
+              aria-label={`Open notifications${pendingOrdersCount ? `, ${pendingOrdersCount} pending orders` : ""}`}
+              title="Notifications"
+            >
+              <Bell />
+              {(pendingOrdersCount > 0 || health.status === "offline") && (
+                <span className="adm-bell-badge">{pendingOrdersCount > 0 ? pendingOrdersCount : "!"}</span>
+              )}
+            </button>
+            {typeof toggleTheme === "function" && (
+              <button
+                type="button"
+                className="adm-icon-btn"
+                onClick={toggleTheme}
+                aria-label={`Switch site appearance to ${theme === "dark" ? "light" : "dark"} mode`}
+                title={`Site appearance: ${theme === "dark" ? "Dark" : "Light"}`}
+              >
+                {theme === "dark" ? <Sun /> : <Moon />}
+              </button>
+            )}
+            <div className="adm-profile" ref={profileMenuRef}>
+              <button
+                type="button"
+                className="adm-profile-trigger"
+                onClick={() => setProfileMenuOpen((open) => !open)}
+                aria-expanded={profileMenuOpen}
+                aria-haspopup="menu"
+                aria-label="Open administrator menu"
+              >
+                <span className="adm-profile-avatar" aria-hidden="true">
+                  {(profile?.displayName || profile?.email || "A").trim().charAt(0).toUpperCase()}
+                </span>
+                <span className="adm-profile-copy">
+                  <strong>{profile?.displayName || "Administrator"}</strong>
+                  <small>Administrator</small>
+                </span>
+                <ChevronDown className="adm-profile-chevron" aria-hidden="true" />
+              </button>
+              {profileMenuOpen && (
+                <div className="adm-profile-menu" role="menu">
+                  <div className="adm-profile-menu-head">
+                    <strong>{profile?.displayName || "Administrator"}</strong>
+                    <span>{profile?.email || "Admin account"}</span>
+                  </div>
+                  <button type="button" role="menuitem" onClick={handleExit}>
+                    <LayoutDashboard aria-hidden="true" />
+                    Back to workspace
+                  </button>
+                  <button type="button" role="menuitem" className="is-danger" onClick={handleSignOut}>
+                    <LogOut aria-hidden="true" />
+                    Sign out
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="adm-main-content" id="admin-main-content" tabIndex={-1}>
+          {actionNotice && activeView !== "users" && (
+            <div className="adm-alert adm-alert-success" role="status">
+              <CheckCircle2 aria-hidden="true" />
+              <span>{actionNotice}</span>
+              <button type="button" onClick={() => setActionNotice("")}>Dismiss</button>
+            </div>
+          )}
+          {renderAdminView()}
+        </main>
+      </div>
 
       {roleConfirmation && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setRoleConfirmation(null);
         }}>
           <div className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="role-title">
-            <button className="icon-button modal-close" onClick={() => setRoleConfirmation(null)} aria-label="Close">
+            <button type="button" className="icon-button modal-close" onClick={() => setRoleConfirmation(null)} aria-label="Close">
               <X className="icon" />
             </button>
             <div className="modal-symbol"><Shield /></div>
@@ -1188,12 +2715,13 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
               {" "}to the {roleConfirmation.role === "admin" ? "administrator" : "standard user"} role?
             </p>
             <div className="modal-actions">
-              <button className="button button-secondary" onClick={() => setRoleConfirmation(null)}>Cancel</button>
-              <button className="button button-primary" onClick={changeRole}>Confirm change</button>
+              <button type="button" className="button button-secondary" onClick={() => setRoleConfirmation(null)}>Cancel</button>
+              <button type="button" className="button button-primary" onClick={changeRole}>Confirm change</button>
             </div>
           </div>
         </div>
       )}
+
       {deleteConfirmation && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget && !busyUsers.has(deleteConfirmation.uid)) {
@@ -1203,6 +2731,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
         }}>
           <div className="confirm-modal delete-user-modal" role="dialog" aria-modal="true" aria-labelledby="delete-user-title">
             <button
+              type="button"
               className="icon-button modal-close"
               onClick={() => {
                 if (!busyUsers.has(deleteConfirmation.uid)) {
@@ -1235,6 +2764,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
             </label>
             <div className="modal-actions">
               <button
+                type="button"
                 className="button button-secondary"
                 onClick={() => {
                   setDeleteConfirmation(null);
@@ -1245,6 +2775,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
                 Cancel
               </button>
               <button
+                type="button"
                 className="button button-danger"
                 onClick={deleteUser}
                 disabled={
@@ -1260,6 +2791,7 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
           </div>
         </div>
       )}
+
       {pendingReview && (
         <div className="modal-backdrop pending-review-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) closePendingReview();
@@ -1361,20 +2893,58 @@ export default function AdminDashboard({ fbUser, profile, apiUrl }) {
           </section>
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
-function MetricCard({ icon, label, value, formatter }) {
-  const displayValue = typeof value === "number"
-    ? formatter ? formatter(value) : value.toLocaleString()
-    : value;
+function AdminStatCard({ icon, label, value, hint, loading = false, featured = false }) {
   return (
-    <article className="metric-card">
-      <span className="metric-icon">{icon}</span>
-      <span className="metric-label">{label}</span>
-      <strong className="metric-value tabular">{displayValue}</strong>
+    <article className={`adm-kpi ${featured ? "is-featured" : ""}`} aria-busy={loading || undefined}>
+      <div className="adm-kpi-top">
+        <span className="adm-kpi-icon" aria-hidden="true">
+          {loading ? <Loader2 className="spin" /> : icon}
+        </span>
+        <span className="adm-kpi-label">{label}</span>
+      </div>
+      <strong className="adm-kpi-value tabular">{value}</strong>
+      <span className="adm-kpi-hint">{hint}</span>
     </article>
+  );
+}
+
+function AdminPanelHeading({ eyebrow, title, description, action }) {
+  return (
+    <div className="adm-panel-heading">
+      <div>
+        {eyebrow && <p className="adm-kicker">{eyebrow}</p>}
+        <h2>{title}</h2>
+        {description && <p>{description}</p>}
+      </div>
+      {action && <div className="adm-panel-heading-action">{action}</div>}
+    </div>
+  );
+}
+
+function AdminEmptyState({ icon, title, description }) {
+  return (
+    <div className="adm-empty">
+      <span className="adm-empty-icon" aria-hidden="true">{icon}</span>
+      <strong>{title}</strong>
+      <p>{description}</p>
+    </div>
+  );
+}
+
+function AdminCheckRow({ label, detail, badge, tone = "neutral" }) {
+  return (
+    <div className="adm-check-row">
+      <span className={`adm-check-dot is-${tone}`} aria-hidden="true" />
+      <div className="adm-check-copy">
+        <strong>{label}</strong>
+        <span>{detail}</span>
+      </div>
+      <span className={`adm-pill is-${tone}`}>{badge}</span>
+    </div>
   );
 }
 

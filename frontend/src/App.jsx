@@ -18,9 +18,11 @@ import WaitingApprovalPage from "./WaitingApprovalPage.jsx";
 import WhatsAppGate from "./WhatsAppGate.jsx";
 import KodaAssistant from "./KodaAssistant.jsx";
 import LandingPage from "./LandingPage.jsx";
+import PushNotificationsBridge from "./PushNotificationsBridge.jsx";
 import usePageSeo from "./usePageSeo.js";
 import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
 import { formatOutcomeLabel, getOutcomeTone, hasTrackableOutcome, isOutcomeFinal } from "./outcome.js";
+import { formatScanSymbol } from "./symbol.js";
 import {
   Activity,
   CandlestickChart,
@@ -59,6 +61,24 @@ const SCAN_RETRY_DELAY_MS = 4_000;
 const LIVE_MARKET_REFRESH_MS = 10_000;
 const LIVE_MARKET_DELAYED_REFRESH_MS = 30_000;
 const LIVE_MARKET_CLOSED_REFRESH_MS = 60_000;
+
+function resolvePushRoute(rawUrl) {
+  try {
+    const base = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    const { pathname } = new URL(rawUrl || "/", base);
+    const path = pathname.toLowerCase();
+    if (path.startsWith("/scanner")) return { tab: "scanner", dashboardView: "overview" };
+    if (path.startsWith("/billing") || path.startsWith("/plans")) return { tab: "billing", dashboardView: "overview" };
+    if (path.startsWith("/history")) return { tab: "history", dashboardView: "overview" };
+    if (path.startsWith("/admin")) return { tab: "admin", dashboardView: "overview" };
+    if (path.startsWith("/dashboard/account")) return { tab: "dashboard", dashboardView: "account" };
+    if (path.startsWith("/dashboard/activity")) return { tab: "dashboard", dashboardView: "activity" };
+    if (path.startsWith("/dashboard/recent")) return { tab: "dashboard", dashboardView: "recent" };
+    return { tab: "dashboard", dashboardView: "overview" };
+  } catch {
+    return { tab: "dashboard", dashboardView: "overview" };
+  }
+}
 
 function isRetryableScanError(error) {
   if (!error) return false;
@@ -133,11 +153,14 @@ function groupLiveMarkets(markets) {
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
+  const initialRouteRef = useRef(
+    resolvePushRoute(typeof window !== "undefined" ? window.location.href : "/")
+  );
   const [fbUser, setFbUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState("dashboard");
-  const [dashboardView, setDashboardView] = useState("overview");
+  const [activeTab, setActiveTab] = useState(() => initialRouteRef.current?.tab || "dashboard");
+  const [dashboardView, setDashboardView] = useState(() => initialRouteRef.current?.dashboardView || "overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
   const [forgotPassword, setForgotPassword] = useState(false);
@@ -169,6 +192,7 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [scanError, setScanError] = useState("");
   const [history, setHistory] = useState([]);
+  const [historyActivity, setHistoryActivity] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [outcomeCheckingId, setOutcomeCheckingId] = useState("");
@@ -322,8 +346,10 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       authUserUidRef.current = user?.uid || null;
       setFbUser(user);
-      setActiveTab("dashboard");
-      setDashboardView("overview");
+      const pendingRoute = initialRouteRef.current;
+      if (user && pendingRoute) initialRouteRef.current = null;
+      setActiveTab(user && pendingRoute ? pendingRoute.tab : "dashboard");
+      setDashboardView(user && pendingRoute ? pendingRoute.dashboardView : "overview");
       setSidebarOpen(false);
       if (user) {
         setAuthModalOpen(false);
@@ -382,6 +408,13 @@ export default function App() {
     scheduleExpiryCheck();
     return () => window.clearTimeout(timeout);
   }, [fbUser, profile]);
+
+  useEffect(() => {
+    if (profile && activeTab === "admin" && profile.role !== "admin") {
+      setActiveTab("dashboard");
+      setDashboardView("overview");
+    }
+  }, [profile, activeTab]);
 
   const hasActiveSubscription = (userProfile) => {
     if (userProfile?.role === "admin") return true;
@@ -532,11 +565,17 @@ export default function App() {
     setHistoryError("");
     setOutcomeError("");
     try {
-      const data = await authenticatedJson(fbUser, `${API_URL}/api/history`, {
-        force: force === true,
-        cacheTtlMs: 20_000,
-      });
+      const timeZoneOffsetMinutes = -new Date().getTimezoneOffset();
+      const data = await authenticatedJson(
+        fbUser,
+        `${API_URL}/api/history?tzOffset=${encodeURIComponent(timeZoneOffsetMinutes)}`,
+        {
+          force: force === true,
+          cacheTtlMs: 20_000,
+        }
+      );
       setHistory(Array.isArray(data.scans) ? data.scans : []);
+      setHistoryActivity(data.activity && Array.isArray(data.activity.days) ? data.activity : null);
     } catch (error) {
       logFrontendError("Failed to fetch scan history", error);
       setHistoryError(getFriendlyErrorMessage(error, "Scan history couldn't be loaded. Please try again."));
@@ -853,10 +892,20 @@ export default function App() {
     setSidebarOpen(false);
   };
 
-  const navigateDashboard = (view) => {
-    setActiveTab("dashboard");
-    setDashboardView(view);
+  const handlePushNavigate = (rawUrl) => {
+    const route = resolvePushRoute(rawUrl);
+    const safeTab = route.tab === "admin" && profile?.role !== "admin" ? "dashboard" : route.tab;
+    setActiveTab(safeTab);
+    setDashboardView(route.dashboardView || "overview");
     setSidebarOpen(false);
+    if (typeof window !== "undefined") {
+      try {
+        const nextPath = safeTab === "dashboard"
+          ? (route.dashboardView !== "overview" ? `/dashboard/${route.dashboardView}` : "/")
+          : `/${safeTab}`;
+        window.history.replaceState(null, "", nextPath);
+      } catch {}
+    }
   };
 
   const pageSeo = !fbUser
@@ -887,9 +936,14 @@ export default function App() {
   usePageSeo(pageSeo.title, pageSeo.description);
 
   if (authLoading) {
-    return <div className="screen-center" role="status" aria-label="Loading">
-      <Loader2 className="icon spin loading-icon" />
-    </div>;
+    return (
+      <>
+        <div className="screen-center" role="status" aria-label="Loading">
+          <Loader2 className="icon spin loading-icon" />
+        </div>
+        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
+      </>
+    );
   }
 
   if (!fbUser) {
@@ -932,57 +986,88 @@ export default function App() {
             setAuthError("");
           }}
         />
+        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
       </>
     );
   }
 
   if (!profile) {
     return (
-      <div className="auth-screen">
-        <section className="auth-panel profile-sync-panel">
-          <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
-          <h1>Connect to your account</h1>
-          <p className="muted auth-subtitle">Your sign-in succeeded, but the workspace profile is not available yet.</p>
-          {authError && <div className="inline-error">{authError}</div>}
-          <div className="auth-retry">
-            <button className="button button-primary button-full" onClick={() => syncProfile(fbUser, { force: true })}>
-              Retry connection
-            </button>
-            <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
-              Sign out
-            </button>
-          </div>
-          <ThemeButton theme={theme} toggleTheme={toggleTheme} />
-        </section>
-      </div>
+      <>
+        <div className="auth-screen">
+          <section className="auth-panel profile-sync-panel">
+            <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
+            <h1>Connect to your account</h1>
+            <p className="muted auth-subtitle">Your sign-in succeeded, but the workspace profile is not available yet.</p>
+            {authError && <div className="inline-error">{authError}</div>}
+            <div className="auth-retry">
+              <button className="button button-primary button-full" onClick={() => syncProfile(fbUser, { force: true })}>
+                Retry connection
+              </button>
+              <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
+                Sign out
+              </button>
+            </div>
+            <ThemeButton theme={theme} toggleTheme={toggleTheme} />
+          </section>
+        </div>
+        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
+      </>
     );
   }
 
   if (!String(profile.whatsappNumber || "").trim()) {
     return (
-      <WhatsAppGate
-        fbUser={fbUser}
-        apiUrl={API_URL}
-        profile={profile}
-        onSaved={handleWhatsappSaved}
-      />
+      <>
+        <WhatsAppGate
+          fbUser={fbUser}
+          apiUrl={API_URL}
+          profile={profile}
+          onSaved={handleWhatsappSaved}
+        />
+        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
+      </>
     );
   }
 
   if (!hasActiveSubscription(profile)) {
     return (
-      <WaitingApprovalPage
-        fbUser={fbUser}
-        profile={profile}
-        apiUrl={API_URL}
-        theme={theme}
-        toggleTheme={toggleTheme}
-        initialPlanId={selectedPlanId}
-        profileSyncWarning={profileSyncWarning}
-        profileSyncing={profileSyncing}
-        onProfileRefresh={(force) => syncProfile(fbUser, { force: force === true })}
-        onSignOut={() => signOut(auth)}
-      />
+      <>
+        <WaitingApprovalPage
+          fbUser={fbUser}
+          profile={profile}
+          apiUrl={API_URL}
+          theme={theme}
+          toggleTheme={toggleTheme}
+          initialPlanId={selectedPlanId}
+          profileSyncWarning={profileSyncWarning}
+          profileSyncing={profileSyncing}
+          onProfileRefresh={(force) => syncProfile(fbUser, { force: force === true })}
+          onSignOut={() => signOut(auth)}
+        />
+        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
+      </>
+    );
+  }
+
+  if (activeTab === "admin" && profile.role === "admin") {
+    return (
+      <>
+        <Suspense fallback={<div className="screen-center" role="status" aria-label="Loading admin dashboard">
+          <Loader2 className="icon spin loading-icon" />
+        </div>}>
+          <AdminDashboard
+            fbUser={fbUser}
+            profile={profile}
+            apiUrl={API_URL}
+            theme={theme}
+            toggleTheme={toggleTheme}
+            onExit={() => navigateTo("dashboard")}
+            onSignOut={() => signOut(auth)}
+          />
+        </Suspense>
+        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
+      </>
     );
   }
 
@@ -990,9 +1075,10 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigateTo("dashboard"); }}>
-          <img src="/logo.png" alt="SMART-KORAFX logo" className="brand-logo" />
+          <span className="brand-mark">
+            <img src="/logo.png" alt="SMART-KORAFX logo" className="brand-logo" />
+          </span>
           <span className="brand-name">SMART-KORAFX</span>
-          {profile.role === "admin" && <span className="role-badge admin">ADMIN</span>}
         </a>
         <div className="topbar-account">
           <span className="topbar-avatar" aria-hidden="true">
@@ -1019,14 +1105,8 @@ export default function App() {
         {sidebarOpen && <button className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-label="Close navigation" />}
         <aside className="app-sidebar" id="app-sidebar" aria-label="Workspace navigation">
           <p className="sidebar-label">Workspace</p>
-          <button className={`sidebar-link ${activeTab === "dashboard" && dashboardView === "overview" ? "active" : ""}`}
-            onClick={() => navigateDashboard("overview")}><LayoutDashboard className="icon" /> Dashboard</button>
-          <button className={`sidebar-link sidebar-detail-link ${activeTab === "dashboard" && dashboardView === "activity" ? "active" : ""}`}
-            onClick={() => navigateDashboard("activity")}><Activity className="icon" /> Daily activity</button>
-          <button className={`sidebar-link sidebar-detail-link ${activeTab === "dashboard" && dashboardView === "account" ? "active" : ""}`}
-            onClick={() => navigateDashboard("account")}><Users className="icon" /> Account information</button>
-          <button className={`sidebar-link sidebar-detail-link ${activeTab === "dashboard" && dashboardView === "recent" ? "active" : ""}`}
-            onClick={() => navigateDashboard("recent")}><History className="icon" /> Recent scans</button>
+          <button className={`sidebar-link ${activeTab === "dashboard" ? "active" : ""}`}
+            onClick={() => navigateTo("dashboard")}><LayoutDashboard className="icon" /> Dashboard</button>
           <button className={`sidebar-link ${activeTab === "scanner" ? "active" : ""}`}
             onClick={() => navigateTo("scanner")}><ScanLine className="icon" /> Chart scanner</button>
           <button className={`sidebar-link ${activeTab === "history" ? "active" : ""}`}
@@ -1039,10 +1119,6 @@ export default function App() {
               onClick={() => navigateTo("admin")}><Users className="icon" /> Admin tools</button>
           )}
           <div className="sidebar-bottom">
-            <div className="sidebar-appearance">
-              <span>Appearance</span>
-              <ThemeButton theme={theme} toggleTheme={toggleTheme} />
-            </div>
             <button className="sidebar-link sidebar-signout" onClick={() => {
               setSidebarOpen(false);
               signOut(auth);
@@ -1067,6 +1143,7 @@ export default function App() {
               profile={profile}
               view={dashboardView}
               scans={history}
+              activity={historyActivity}
               loading={historyLoading}
               error={historyError}
               onRefresh={() => fetchHistory(true)}
@@ -1244,7 +1321,7 @@ export default function App() {
             ) : (
               <div className="history-grid">{history.map((item) => (
                 <article className="panel history-card" key={item.id}>
-                  <div className="history-card-heading"><strong>{item.symbol} <span className="muted">{item.timeframe}</span></strong>
+                  <div className="history-card-heading"><strong>{formatScanSymbol(item)} <span className="muted">{item.timeframe}</span></strong>
                     <span className={`signal-badge ${item.bias === "BULLISH" ? "bullish" : "bearish"}`}>{item.bias}</span></div>
                   <div className="history-levels">
                     <span className="trade-level trade-level-entry">Entry <strong className="tabular">{item.entryZone}</strong></span>
@@ -1317,11 +1394,6 @@ export default function App() {
           />
         )}
 
-        {activeTab === "admin" && profile.role === "admin" && (
-          <Suspense fallback={<div className="loading-state"><Loader2 className="icon spin" /> Loading admin dashboard…</div>}>
-            <AdminDashboard fbUser={fbUser} profile={profile} apiUrl={API_URL} />
-          </Suspense>
-        )}
         </main>
       </div>
       <footer className="app-footer">
@@ -1337,6 +1409,7 @@ export default function App() {
         </nav>
       </footer>
       <KodaAssistant fbUser={fbUser} apiUrl={API_URL} />
+      <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
     </div>
   );
 }
@@ -1547,7 +1620,7 @@ function AnalysisPanel({
   return (
     <section className="analysis-panel panel">
       <div className="analysis-heading">
-        <div><p className="eyebrow">CHART ANALYSIS</p><h2>{result.symbol} <span>{result.timeframe}</span></h2>
+        <div><p className="eyebrow">CHART ANALYSIS</p><h2>{formatScanSymbol(result)} <span>{result.timeframe}</span></h2>
           <p className="muted">Structure: {result.trend}</p>
           <span className="analysis-confidence"><span>Confidence</span><strong>{result.confidence ?? "—"}</strong></span>
         </div>

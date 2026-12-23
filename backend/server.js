@@ -13,6 +13,23 @@ import { buildEntryAlertRecord, buildScanEntryAlert, createEntryAlertMonitor } f
 import { buildOutcomeSetup, evaluateSetupOutcome, SMC_OUTCOMES } from "./smc.js";
 import { analyzeTopDownCandles } from "./topDown.js";
 import { createEconomicCalendar } from "./economicCalendar.js";
+import {
+  buildScanActivityDays,
+  createScanActivitySummary,
+  normalizeTimeZoneOffsetMinutes,
+} from "./scanActivity.js";
+import {
+  MAX_PUSH_ACTION_URL_LENGTH,
+  MAX_PUSH_MESSAGE_LENGTH,
+  MAX_PUSH_TITLE_LENGTH,
+  MAX_PUSH_TOKEN_LENGTH,
+  PUSH_AUDIENCES,
+  buildPushPayload,
+  clearInvalidPushTokens,
+  normalizePushActionUrl,
+  sendPushMulticastChunked,
+  serializePushNotification,
+} from "./pushNotifications.js";
 
 // Prevent premature UND_ERR_HEADERS_TIMEOUT during vision + structured JSON generation
 setGlobalDispatcher(
@@ -686,7 +703,7 @@ function getPaymentMethods(settings = null) {
       }
       methods.push({
         id: `wallet-${index + 1}`,
-        label: `${walletAsset} · ${network}`,
+        label: `${walletAsset} Â· ${network}`,
         type: "wallet",
         recipient: address,
         asset: walletAsset,
@@ -699,7 +716,7 @@ function getPaymentMethods(settings = null) {
     settings.wallets.forEach((wallet, index) => {
       methods.push({
         id: `wallet-${index + 1}`,
-        label: `${wallet.asset} · ${wallet.network}`,
+        label: `${wallet.asset} Â· ${wallet.network}`,
         type: "wallet",
         recipient: wallet.address,
         asset: wallet.asset,
@@ -715,7 +732,7 @@ function getPaymentMethods(settings = null) {
       }
       methods.push({
         id: "wallet-configured",
-        label: `${asset} · ${walletNetwork}`,
+        label: `${asset} Â· ${walletNetwork}`,
         type: "wallet",
         recipient: walletAddress,
         asset,
@@ -1012,8 +1029,29 @@ async function readScanHistory(uid) {
   return snapshot.docs.map((document) => ({ id: document.id, ...document.data() }));
 }
 
-async function getScanHistory(uid, { force = false } = {}) {
-  return userDataCache.getOrLoad(`history:${uid}`, () => readScanHistory(uid), { force });
+async function readScanActivity(uid, timeZoneOffsetMinutes) {
+  const scans = db.collection("users").doc(uid).collection("scans");
+  const days = buildScanActivityDays(new Date(), timeZoneOffsetMinutes);
+  const counts = await Promise.all(days.map(async (day) => {
+    const snapshot = await scans
+      .where("createdAt", ">=", day.startIso)
+      .where("createdAt", "<", day.endIso)
+      .count()
+      .get();
+    return Number(snapshot.data()?.count) || 0;
+  }));
+  return createScanActivitySummary({ days, counts, timeZoneOffsetMinutes });
+}
+
+async function getScanHistory(uid, { force = false, timeZoneOffsetMinutes = 0 } = {}) {
+  const offsetMinutes = normalizeTimeZoneOffsetMinutes(timeZoneOffsetMinutes);
+  return userDataCache.getOrLoad(`history:${uid}:${offsetMinutes}`, async () => {
+    const [scans, activity] = await Promise.all([
+      readScanHistory(uid),
+      readScanActivity(uid, offsetMinutes),
+    ]);
+    return { scans, activity };
+  }, { force });
 }
 
 async function readAdminUsers({ pageSize = ADMIN_USERS_PAGE_SIZE, cursor = "" } = {}) {
@@ -1442,7 +1480,7 @@ async function generateAnalysisWithModels(contents) {
         console.warn(
           `Scan retry on ${modelName} (attempt ${attempt}/${MAX_SCAN_ATTEMPTS_PER_MODEL}): ${
             err?.status || err?.code || err?.cause?.code || err?.message
-          } — waiting ${backoffMs}ms`
+          } â€” waiting ${backoffMs}ms`
         );
         await sleep(backoffMs);
       }
@@ -2126,7 +2164,7 @@ const entryAlertMonitor = createEntryAlertMonitor({
   marketSymbolPattern: MARKET_SYMBOL_PATTERN,
   marketResolutionSeconds: MARKET_RESOLUTION_SECONDS,
   onAlertResolved: (uid, alert) => {
-    userDataCache.delete(`history:${uid}`);
+    userDataCache.deleteByPrefix(`history:${uid}:`);
     if (alert?.scanId) entryAlertCache.delete(`${uid}:${alert.scanId}`);
   },
 });
@@ -2232,6 +2270,26 @@ app.patch("/api/me/whatsapp", verifyUser, async (req, res) => {
   }
 });
 
+app.post("/api/me/push-token", verifyUser, async (req, res) => {
+  const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
+  if (!token || token.length > MAX_PUSH_TOKEN_LENGTH) {
+    return res.status(400).json({ error: "Enter a valid push notification token." });
+  }
+  try {
+    await db.collection("users").doc(req.userProfile.uid).update({
+      fcmToken: token,
+      updatedAt: new Date().toISOString(),
+    });
+    patchCachedProfile(req.userProfile.uid, { fcmToken: token });
+    res.set("Cache-Control", "private, no-store");
+    res.json({ ok: true });
+  } catch (error) {
+    if (isDatabaseUnavailableError(error)) return sendDatabaseUnavailable(res, error);
+    console.error("Push token update error:", error.code, error.message);
+    res.status(500).json({ error: "Could not save push notification settings. Please try again." });
+  }
+});
+
 app.post("/api/assistant", verifyUser, async (req, res) => {
   const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
   if (!message || message.length > 1000) {
@@ -2271,7 +2329,7 @@ app.post("/api/assistant", verifyUser, async (req, res) => {
         "Never invent payment recipients or networks. Tell users to use only the payment instructions currently shown in their app and verify the exact network before sending.",
         "Keep platform answers concise, practical, and clear. Never promise an approval time.",
         "Account access requires an approved, unexpired subscription for non-admin users. Payment proof submission does not unlock access; an administrator must review it. Users can check the result from the waiting page or Plans & billing. The scanner, dashboard, and history become locked when a subscription expires.",
-        "Users can create accounts with email/password or Google, use the forgot-password flow, upload a chart in Chart scanner, and open Daily activity, Account information, and Recent scans from the dashboard/sidebar. Payment receipts must be JPEG, PNG, or WebP and no larger than 5 MB.",
+        "Users can create accounts with email/password or Google, use the forgot-password flow, upload a chart in Chart scanner, review daily activity and account overview from the dashboard, and open Scan history from the sidebar. Payment receipts must be JPEG, PNG, or WebP and no larger than 5 MB.",
         `The configured subscription plans are: ${plans}.`,
       ].join(" "),
       responseMimeType: "application/json",
@@ -2976,7 +3034,7 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
         scanCount: (Number(req.userProfile.scanCount) || 0) + 1,
         lastScanAt: scanCreatedAt,
       });
-      userDataCache.delete(`history:${req.userProfile.uid}`);
+      userDataCache.deleteByPrefix(`history:${req.userProfile.uid}:`);
 
       if (mode === "live" && liveMarketMeta) {
         return {
@@ -3097,7 +3155,7 @@ app.post("/api/scans/:scanId/check-outcome", verifyUser, requireActiveSubscripti
     if (nowSec - createdSec < barSeconds && scan.outcome !== "TP1_HIT") {
       const outcomeReason = "Waiting for the first completed candle after the scan.";
       await commitDatabaseWrites(() => scanRef.update({ outcome: "PENDING", outcomeReason, outcomeCheckedAt }));
-      userDataCache.delete(`history:${req.userProfile.uid}`);
+      userDataCache.deleteByPrefix(`history:${req.userProfile.uid}:`);
       const updatedScan = { ...scan, outcome: "PENDING", outcomeReason, outcomeCheckedAt };
       res.set("Cache-Control", "private, no-store");
       return res.json({ scan: updatedScan, outcome: "PENDING", outcomeReason, outcomeCheckedAt });
@@ -3130,7 +3188,7 @@ app.post("/api/scans/:scanId/check-outcome", verifyUser, requireActiveSubscripti
     }
 
     await commitDatabaseWrites(() => scanRef.update({ outcome, outcomeReason, outcomeCheckedAt }));
-    userDataCache.delete(`history:${req.userProfile.uid}`);
+    userDataCache.deleteByPrefix(`history:${req.userProfile.uid}:`);
     const updatedScan = { ...scan, outcome, outcomeReason, outcomeCheckedAt };
     res.set("Cache-Control", "private, no-store");
     res.json({ scan: updatedScan, outcome, outcomeReason, outcomeCheckedAt });
@@ -3184,11 +3242,12 @@ app.get("/api/scans/:scanId/entry-alert", verifyUser, requireActiveSubscription,
 // Route: Fetch user's recent scan history
 app.get("/api/history", verifyUser, requireActiveSubscription, async (req, res) => {
   try {
-    const scans = await getScanHistory(req.userProfile.uid, {
+    const history = await getScanHistory(req.userProfile.uid, {
       force: requestForcesRefresh(req),
+      timeZoneOffsetMinutes: req.query?.tzOffset,
     });
     res.set("Cache-Control", "private, max-age=20");
-    res.json({ scans });
+    res.json(history);
   } catch (err) {
     sendRouteError(res, "History error", err, "Failed to load scan history.");
   }
@@ -3453,7 +3512,7 @@ app.post("/api/admin/payments/:paymentId/review", verifyUser, requireAdmin, asyn
     return res.status(400).json({ error: "Action must be approve or reject." });
   }
   if (action === "reject" && (!rejectionReason || rejectionReason.length > 500)) {
-    return res.status(400).json({ error: "A rejection reason of 1–500 characters is required." });
+    return res.status(400).json({ error: "A rejection reason of 1â€“500 characters is required." });
   }
 
   try {
@@ -3665,10 +3724,10 @@ app.post("/api/admin/emails/send", verifyUser, requireAdmin, async (req, res) =>
     return res.status(400).json({ error: "Refresh the recipient count before sending." });
   }
   if (!subject || subject.length > 160 || /[\r\n]/.test(subject)) {
-    return res.status(400).json({ error: "Enter an email subject of 1–160 characters on one line." });
+    return res.status(400).json({ error: "Enter an email subject of 1â€“160 characters on one line." });
   }
   if (!message || message.length > 10000) {
-    return res.status(400).json({ error: "Enter an email message of 1–10,000 characters." });
+    return res.status(400).json({ error: "Enter an email message of 1â€“10,000 characters." });
   }
 
   try {
@@ -3732,6 +3791,177 @@ app.post("/api/admin/emails/send", verifyUser, requireAdmin, async (req, res) =>
     if (isDatabaseUnavailableError(error)) return sendDatabaseUnavailable(res, error);
     console.error("Admin email send failed:", error.code, error.message);
     res.status(500).json({ error: "The email could not be sent." });
+  }
+});
+
+// Admin push notifications (FCM web push to enabled devices)
+const PUSH_RECIPIENT_FIELDS = [
+  "fcmToken",
+  "displayName",
+  "email",
+  "role",
+  "isApproved",
+  "manualAccess",
+  "subscriptionExpiresAt",
+  "pendingPaymentRequestId",
+  "billingStatus",
+  "deletionPending",
+  "deleted",
+];
+
+function getPushToken(user) {
+  return typeof user?.fcmToken === "string" ? user.fcmToken.trim() : "";
+}
+
+function matchesPushAudience(user, audience, now) {
+  if (audience === "all") return true;
+  if (audience === "active") return hasActiveSubscription(user, now);
+  if (audience === "expired") return getSubscriptionStatus(user, now) === "expired";
+  if (audience === "none") {
+    const status = getSubscriptionStatus(user, now);
+    return status !== "active" && status !== "expired";
+  }
+  return false;
+}
+
+async function readPushRecipients({ audience, targetUserId, now }) {
+  if (audience === "single") {
+    if (!targetUserId) return [];
+    const snapshot = await db.collection("users").doc(targetUserId).get();
+    if (!snapshot.exists) return [];
+    const user = snapshot.data();
+    if (user.deleted || user.deletionPending) return [];
+    const token = getPushToken(user);
+    return token ? [{ uid: targetUserId, token }] : [];
+  }
+
+  const snapshot = await db.collection("users")
+    .where("fcmToken", "!=", null)
+    .select(...PUSH_RECIPIENT_FIELDS)
+    .get();
+  const recipients = [];
+  for (const document of snapshot.docs) {
+    const user = document.data();
+    if (user.deleted || user.deletionPending) continue;
+    const token = getPushToken(user);
+    if (!token || !matchesPushAudience(user, audience, now)) continue;
+    recipients.push({ uid: document.id, token });
+  }
+  return recipients;
+}
+
+async function readPushAudienceCounts(now = Date.now()) {
+  const snapshot = await db.collection("users")
+    .where("fcmToken", "!=", null)
+    .select(...PUSH_RECIPIENT_FIELDS)
+    .get();
+  const tokensByAudience = {
+    all: new Set(),
+    active: new Set(),
+    expired: new Set(),
+    none: new Set(),
+  };
+  for (const document of snapshot.docs) {
+    const user = document.data();
+    if (user.deleted || user.deletionPending) continue;
+    const token = getPushToken(user);
+    if (!token) continue;
+    for (const audience of ["all", "active", "expired", "none"]) {
+      if (matchesPushAudience(user, audience, now)) tokensByAudience[audience].add(token);
+    }
+  }
+  return {
+    all: tokensByAudience.all.size,
+    active: tokensByAudience.active.size,
+    expired: tokensByAudience.expired.size,
+    none: tokensByAudience.none.size,
+  };
+}
+
+app.get("/api/admin/push-notifications", verifyUser, requireAdmin, async (req, res) => {
+  try {
+    const [snapshot, audienceCounts] = await Promise.all([
+      db.collection("notifications").orderBy("createdAt", "desc").limit(50).get(),
+      readPushAudienceCounts(),
+    ]);
+    res.set("Cache-Control", "private, no-store");
+    res.json({
+      notifications: snapshot.docs.map(serializePushNotification),
+      audienceCounts,
+    });
+  } catch (error) {
+    sendRouteError(
+      res,
+      "Could not load push notification history",
+      error,
+      "Push notification history could not be loaded."
+    );
+  }
+});
+
+app.post("/api/admin/push-notifications", verifyUser, requireAdmin, async (req, res) => {
+  const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+  const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  const audience = typeof req.body?.audience === "string" ? req.body.audience.trim() : "";
+  const targetUserId = typeof req.body?.targetUserId === "string" ? req.body.targetUserId.trim() : "";
+  const actionUrl = normalizePushActionUrl(req.body?.actionUrl);
+
+  if (!title || title.length > MAX_PUSH_TITLE_LENGTH) {
+    return res.status(400).json({ error: `Enter a title of 1â€“${MAX_PUSH_TITLE_LENGTH} characters.` });
+  }
+  if (!message || message.length > MAX_PUSH_MESSAGE_LENGTH) {
+    return res.status(400).json({ error: `Enter a message of 1â€“${MAX_PUSH_MESSAGE_LENGTH} characters.` });
+  }
+  if (!PUSH_AUDIENCES.has(audience)) {
+    return res.status(400).json({ error: "Choose a valid notification audience." });
+  }
+  if (actionUrl === null) {
+    return res.status(400).json({
+      error: `Enter a valid link path of up to ${MAX_PUSH_ACTION_URL_LENGTH} characters, for example /billing.`,
+    });
+  }
+  if (
+    audience === "single" &&
+    (!targetUserId || targetUserId.length > 128 || /[\/\u0000-\u001f]/.test(targetUserId))
+  ) {
+    return res.status(400).json({ error: "Choose a valid registered user." });
+  }
+
+  try {
+    const now = Date.now();
+    const recipients = await readPushRecipients({ audience, targetUserId, now });
+    const tokens = [...new Set(recipients.map((recipient) => recipient.token))];
+    const payload = buildPushPayload({ title, message, actionUrl });
+    const { sentCount, failedCount, invalidTokens } = await sendPushMulticastChunked(tokens, payload);
+    const createdAt = new Date().toISOString();
+
+    if (invalidTokens.length) {
+      await clearInvalidPushTokens(db, recipients, invalidTokens, createdAt);
+    }
+
+    await db.collection("notifications").add({
+      title,
+      message,
+      audience,
+      targetUserId: audience === "single" ? targetUserId : "",
+      actionUrl,
+      sentCount,
+      failedCount,
+      createdBy: req.userProfile.uid,
+      createdAt,
+    });
+
+    res.set("Cache-Control", "private, no-store");
+    res.json({
+      ok: true,
+      sentCount,
+      failedCount,
+      totalTargeted: tokens.length,
+    });
+  } catch (error) {
+    if (isDatabaseUnavailableError(error)) return sendDatabaseUnavailable(res, error);
+    console.error("Admin push notification error:", error.code || "", error.message || error);
+    res.status(500).json({ error: "The push notification could not be sent." });
   }
 });
 
