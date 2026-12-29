@@ -340,6 +340,28 @@ create table if not exists public.email_notification_states (
   data jsonb not null default '{}'::jsonb
 );
 
+-- Real-time support messaging: one thread per registered user.
+create table if not exists public.support_conversations (
+  id text primary key,
+  user_id text not null unique,
+  user_email text,
+  user_name text,
+  last_message_preview text,
+  last_message_at timestamptz default now(),
+  unread_for_admin integer not null default 0,
+  unread_for_user integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.support_messages (
+  id text primary key,
+  conversation_id text not null references public.support_conversations(id) on delete cascade,
+  sender_id text not null,
+  sender_role text not null check (sender_role in ('user', 'admin')),
+  body text not null,
+  created_at timestamptz not null default now()
+);
+
 -- Fallback table for any unexpected or legacy collection path.
 create table if not exists public.legacy_documents (
   collection_path text not null,
@@ -384,6 +406,11 @@ create index if not exists idx_entry_alerts_status on public.entry_alerts (statu
 create index if not exists idx_entry_alerts_user_id on public.entry_alerts (user_id);
 create index if not exists idx_entry_alerts_created_at on public.entry_alerts (created_at desc);
 create index if not exists idx_entry_alerts_status_created_at on public.entry_alerts (status, created_at);
+
+create index if not exists idx_support_conversations_last_message_at
+  on public.support_conversations (last_message_at desc);
+create index if not exists idx_support_messages_conversation_created_at
+  on public.support_messages (conversation_id, created_at asc);
 
 create index if not exists idx_email_logs_campaign_id on public.email_logs (campaign_id);
 create index if not exists idx_email_logs_created_at on public.email_logs (created_at desc);
@@ -787,6 +814,8 @@ alter table public.system_config enable row level security;
 alter table public.settings enable row level security;
 alter table public.email_logs enable row level security;
 alter table public.email_notification_states enable row level security;
+alter table public.support_conversations enable row level security;
+alter table public.support_messages enable row level security;
 alter table public.legacy_documents enable row level security;
 
 revoke all on function public.increment_user_scan_count(text, text) from public, anon, authenticated;

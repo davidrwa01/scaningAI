@@ -47,6 +47,7 @@ import {
 import AdminPayments, { PaymentRecipientSettings } from "./AdminPayments.jsx";
 import AdminPerformanceMetrics from "./AdminPerformanceMetrics.jsx";
 import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
+import AdminSupportInbox from "./AdminSupportInbox.jsx";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
 import "./admin.css";
@@ -89,6 +90,7 @@ const ADMIN_NAV_GROUPS = [
   {
     label: "Communication",
     items: [
+      { id: "messages", view: "messages", label: "Messages", icon: MessageCircle },
       { id: "emails", view: "emails", label: "Email Management", icon: Mail },
       { id: "notifications", view: "notifications", label: "Notifications", icon: Bell },
     ],
@@ -162,6 +164,11 @@ const ADMIN_VIEW_META = {
     group: "Communication",
     title: "Notifications",
     description: "Actionable operational alerts generated from live admin data.",
+  },
+  messages: {
+    group: "Communication",
+    title: "Messages",
+    description: "Reply directly to registered users in real time from the support inbox.",
   },
   tools: {
     group: "Administration",
@@ -303,6 +310,7 @@ export default function AdminDashboard({
   const [usersHasMore, setUsersHasMore] = useState(false);
   const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
   const [overview, setOverview] = useState(null);
+  const [supportUnreadTotal, setSupportUnreadTotal] = useState(0);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState("");
   const [overviewUpdatedAt, setOverviewUpdatedAt] = useState(null);
@@ -744,6 +752,35 @@ export default function AdminDashboard({
   useEffect(() => () => clearTimeout(emailSettingsStatusTimeout.current), []);
 
   useEffect(() => {
+    if (!fbUser || activeView === "messages") return undefined;
+    let cancelled = false;
+    const loadSupportUnread = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const data = await authenticatedJson(
+          fbUser,
+          `${apiUrl}/api/admin/support/conversations`,
+          { force: true }
+        );
+        if (!cancelled) setSupportUnreadTotal(Number(data?.totalUnread) || 0);
+      } catch {
+        // The unread badge poll is best-effort and must not disrupt the admin view.
+      }
+    };
+    void loadSupportUnread();
+    const interval = window.setInterval(loadSupportUnread, 30_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") void loadSupportUnread();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [fbUser, apiUrl, activeView]);
+
+  useEffect(() => {
     if (!profileMenuOpen) return undefined;
     const handlePointerDown = (event) => {
       if (!profileMenuRef.current?.contains(event.target)) setProfileMenuOpen(false);
@@ -1122,6 +1159,18 @@ export default function AdminDashboard({
   };
 
   const renderAdminView = () => {
+    if (activeView === "messages") {
+      return (
+        <div className="adm-view">
+          <AdminSupportInbox
+            fbUser={fbUser}
+            apiUrl={apiUrl}
+            onUnreadChange={setSupportUnreadTotal}
+          />
+        </div>
+      );
+    }
+
     if (activeView === "overview") {
       const compositionActive = overview ? displayActiveSubs : userInsights.active;
       const compositionPending = overview ? displayPendingApprovals : userInsights.pending;
@@ -2371,6 +2420,16 @@ export default function AdminDashboard({
           action: "Open email center",
         },
         {
+          view: "messages",
+          icon: <MessageCircle />,
+          title: "Messages",
+          description: "Reply directly to registered users in real time from the shared support inbox.",
+          meta: supportUnreadTotal > 0
+            ? `${supportUnreadTotal} unread message${supportUnreadTotal === 1 ? "" : "s"}`
+            : "Support inbox",
+          action: "Open messages",
+        },
+        {
           view: "analytics",
           icon: <BarChart3 />,
           title: "Performance analytics",
@@ -2528,6 +2587,11 @@ export default function AdminDashboard({
                     <span className="adm-nav-text">{item.label}</span>
                     {item.id === "approvals" && pendingOrdersCount > 0 && (
                       <span className="adm-nav-count">{pendingOrdersCount}</span>
+                    )}
+                    {item.id === "messages" && supportUnreadTotal > 0 && (
+                      <span className="adm-nav-count">
+                        {supportUnreadTotal > 99 ? "99+" : supportUnreadTotal}
+                      </span>
                     )}
                   </button>
                 );

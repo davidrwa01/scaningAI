@@ -1,5 +1,6 @@
 import { LogOut, Moon, Sun } from "lucide-react";
 import Billing from "./Billing.jsx";
+import SupportChatWidget from "./SupportChatWidget.jsx";
 
 export default function WaitingApprovalPage({
   fbUser,
@@ -53,6 +54,7 @@ export default function WaitingApprovalPage({
           onProfileRefresh={onProfileRefresh}
         />
       </main>
+      <SupportChatWidget fbUser={fbUser} apiUrl={apiUrl} />
     </div>
   );
 }

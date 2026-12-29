@@ -17,6 +17,7 @@ import Billing from "./Billing.jsx";
 import WaitingApprovalPage from "./WaitingApprovalPage.jsx";
 import WhatsAppGate from "./WhatsAppGate.jsx";
 import KodaAssistant from "./KodaAssistant.jsx";
+import SupportChatWidget from "./SupportChatWidget.jsx";
 import LandingPage from "./LandingPage.jsx";
 import usePageSeo from "./usePageSeo.js";
 import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
@@ -1498,6 +1499,7 @@ export default function App() {
         </nav>
       </footer>
       <KodaAssistant fbUser={fbUser} apiUrl={API_URL} />
+      <SupportChatWidget fbUser={fbUser} apiUrl={API_URL} raised />
       {trialPaywallOpen && !hasActiveAccess && (
         <TrialPaywallPrompt
           onDismiss={() => setTrialPaywallOpen(false)}

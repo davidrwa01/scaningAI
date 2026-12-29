@@ -13,6 +13,7 @@ import { buildEntryAlertRecord, buildScanEntryAlert, createEntryAlertMonitor } f
 import { buildOutcomeSetup, evaluateSetupOutcome, SMC_OUTCOMES } from "./smc.js";
 import { analyzeTopDownCandles } from "./topDown.js";
 import { createEconomicCalendar } from "./economicCalendar.js";
+import { createSupportService, SupportValidationError } from "./support.js";
 import {
   buildScanActivityDays,
   createScanActivitySummary,
@@ -422,6 +423,16 @@ function sendRouteError(res, label, error, fallbackMessage, statusCode = 500) {
     return sendDatabaseUnavailable(res, error);
   }
   return res.status(statusCode).json({ error: fallbackMessage });
+}
+
+function sendSupportRouteError(res, label, error, fallbackMessage) {
+  if (error instanceof SupportValidationError || error?.code === "INVALID_SUPPORT_MESSAGE") {
+    return res.status(400).json({ error: error.message });
+  }
+  if (error?.code === "SUPPORT_CONVERSATION_NOT_FOUND") {
+    return res.status(404).json({ error: "Support conversation not found." });
+  }
+  return sendRouteError(res, label, error, fallbackMessage);
 }
 
 function normalizePerformanceMetrics(input) {
@@ -2169,6 +2180,10 @@ const emailNotifications = createEmailNotifications({
   hasActiveSubscription,
 });
 
+const supportService = createSupportService({
+  getClient: getSupabaseClient,
+});
+
 const entryAlertMonitor = createEntryAlertMonitor({
   db,
   notifyEntryZoneEntered: emailNotifications.notifyEntryZoneEntered,
@@ -2281,6 +2296,31 @@ app.patch("/api/me/whatsapp", verifyUser, async (req, res) => {
     if (isDatabaseUnavailableError(err)) return sendDatabaseUnavailable(res, err);
     console.error("WhatsApp number update error:", err.code, err.message);
     res.status(500).json({ error: "Could not save your WhatsApp number. Please try again." });
+  }
+});
+
+// Real-time support messaging: user thread
+app.get("/api/support/messages", verifyUser, async (req, res) => {
+  try {
+    const markRead = req.query.markRead === "true";
+    const result = await supportService.getUserThread(req.userProfile.uid, {
+      markRead,
+      profile: req.userProfile,
+    });
+    res.set("Cache-Control", "private, no-store");
+    res.json(result);
+  } catch (error) {
+    sendSupportRouteError(res, "Support thread read failed", error, "Could not load support messages.");
+  }
+});
+
+app.post("/api/support/messages", verifyUser, async (req, res) => {
+  try {
+    const result = await supportService.sendUserMessage(req.userProfile, req.body?.body);
+    res.set("Cache-Control", "private, no-store");
+    res.json(result);
+  } catch (error) {
+    sendSupportRouteError(res, "Support message send failed", error, "Could not send your message. Please try again.");
   }
 });
 
@@ -3802,6 +3842,41 @@ app.post("/api/admin/emails/send", verifyUser, requireAdmin, async (req, res) =>
     if (isDatabaseUnavailableError(error)) return sendDatabaseUnavailable(res, error);
     console.error("Admin email send failed:", error.code, error.message);
     res.status(500).json({ error: "The email could not be sent." });
+  }
+});
+
+// Admin support inbox
+app.get("/api/admin/support/conversations", verifyUser, requireAdmin, async (req, res) => {
+  try {
+    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (q.length > 120) {
+      return res.status(400).json({ error: "Search must be 120 characters or fewer." });
+    }
+    const result = await supportService.listConversations(q);
+    res.set("Cache-Control", "private, no-store");
+    res.json(result);
+  } catch (error) {
+    sendSupportRouteError(res, "Admin support conversations read failed", error, "Could not load support conversations.");
+  }
+});
+
+app.get("/api/admin/support/conversations/:id/messages", verifyUser, requireAdmin, async (req, res) => {
+  try {
+    const result = await supportService.getConversationMessages(req.params.id);
+    res.set("Cache-Control", "private, no-store");
+    res.json(result);
+  } catch (error) {
+    sendSupportRouteError(res, "Admin support thread read failed", error, "Could not load the support conversation.");
+  }
+});
+
+app.post("/api/admin/support/conversations/:id/reply", verifyUser, requireAdmin, async (req, res) => {
+  try {
+    const result = await supportService.replyAsAdmin(req.userProfile, req.params.id, req.body?.body);
+    res.set("Cache-Control", "private, no-store");
+    res.json(result);
+  } catch (error) {
+    sendSupportRouteError(res, "Admin support reply failed", error, "Could not send the support reply.");
   }
 });
 
