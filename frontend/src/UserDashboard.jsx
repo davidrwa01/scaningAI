@@ -4,8 +4,10 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock3,
+  CreditCard,
   ScanLine,
   Shield,
+  Sparkles,
 } from "lucide-react";
 import { formatOutcomeLabel, hasTrackableOutcome } from "./outcome.js";
 import { formatScanSymbol } from "./symbol.js";
@@ -36,9 +38,14 @@ export default function UserDashboard({
   activity,
   loading,
   error,
+  hasActiveAccess = false,
+  trialScanAvailable = false,
+  trialScanUsed = false,
+  canViewHistory = false,
   onRefresh,
   onOpenScanner,
   onOpenHistory,
+  onOpenBilling,
 }) {
   const days = Array.isArray(activity?.days) ? activity.days : [];
   const todayCount = Number(activity?.today) || 0;
@@ -48,6 +55,34 @@ export default function UserDashboard({
 
   const displayName = profile.displayName || profile.email?.split("@")[0] || "Trader";
   const lastActivity = profile.lastScanAt || scans[0]?.createdAt;
+  const showTrialAvailable = !hasActiveAccess && trialScanAvailable;
+  const showTrialUsed = !hasActiveAccess && trialScanUsed;
+  const statusTone = hasActiveAccess
+    ? "approved"
+    : showTrialAvailable
+      ? "trial"
+      : showTrialUsed
+        ? "trial-used"
+        : "pending";
+  const statusLabel = hasActiveAccess
+    ? "Access approved"
+    : showTrialAvailable
+      ? "1 Free Trial Scan Available"
+      : showTrialUsed
+        ? "Free trial scan used"
+        : "Access pending";
+  const scanAccessLabel = hasActiveAccess
+    ? "Approved"
+    : showTrialAvailable
+      ? "Free trial ready"
+      : showTrialUsed
+        ? "Trial used"
+        : "Pending";
+  const ScanAccessIcon = hasActiveAccess
+    ? CheckCircle2
+    : showTrialAvailable
+      ? Sparkles
+      : Shield;
 
   return (
     <section className={`user-dashboard dashboard-view-${view} pb-24`}>
@@ -58,16 +93,29 @@ export default function UserDashboard({
           </div>
           <h1>Welcome back, {displayName}</h1>
           <div className="dashboard-hero-actions">
-            <button className="button button-primary" onClick={onOpenScanner}>
-              <ScanLine className="icon" /> New chart scan
-            </button>
-            <button className="button dashboard-history-button" onClick={onOpenHistory}>
-              View scan history <ArrowRight className="icon" />
-            </button>
+            {showTrialUsed ? (
+              <>
+                <button className="button button-primary" onClick={onOpenBilling}>
+                  <CreditCard className="icon" /> Upgrade subscription
+                </button>
+                <button className="button button-secondary" onClick={onOpenScanner}>
+                  <ScanLine className="icon" /> View chart scanner
+                </button>
+              </>
+            ) : (
+              <button className="button button-primary" onClick={onOpenScanner}>
+                <ScanLine className="icon" /> New chart scan
+              </button>
+            )}
+            {canViewHistory && (
+              <button className="button dashboard-history-button" onClick={onOpenHistory}>
+                View scan history <ArrowRight className="icon" />
+              </button>
+            )}
           </div>
           <div className="dashboard-account-state">
-            <span className={`dashboard-account-status ${profile.isApproved ? "approved" : "pending"}`}>
-              <span />{profile.isApproved ? "Access approved" : "Access pending"}
+            <span className={`dashboard-account-status ${statusTone}`}>
+              <span />{statusLabel}
             </span>
           </div>
         </div>
@@ -110,12 +158,16 @@ export default function UserDashboard({
               <h2>Daily activity</h2>
               <p className="muted">Chart scans across the last seven days</p>
             </div>
-            <button className="icon-button dashboard-refresh" onClick={onRefresh} disabled={loading} aria-label="Refresh activity">
-              <Activity className="icon" />
-            </button>
+            {canViewHistory && (
+              <button className="icon-button dashboard-refresh" onClick={onRefresh} disabled={loading} aria-label="Refresh activity">
+                <Activity className="icon" />
+              </button>
+            )}
           </div>
           {error && <div className="inline-error">{error}</div>}
-          {loading && !hasActivity ? (
+          {!canViewHistory ? (
+            <div className="empty-state">Daily activity and scan history are available on paid plans.</div>
+          ) : loading && !hasActivity ? (
             <div className="empty-state">Loading your scan activity…</div>
           ) : hasActivity ? (
             <div className="daily-chart" aria-label={`${recentSevenDays} chart scans over the last seven days`}>
@@ -136,9 +188,11 @@ export default function UserDashboard({
             <div className="empty-state">{error ? "Activity could not be loaded." : "No scan activity yet."}</div>
           )}
           <p className="dashboard-data-note">Daily activity counts every scan from the past seven days.</p>
-          <button className="text-link" onClick={onOpenHistory}>
-            View scan history <ArrowRight className="icon" />
-          </button>
+          {canViewHistory && (
+            <button className="text-link" onClick={onOpenHistory}>
+              View scan history <ArrowRight className="icon" />
+            </button>
+          )}
         </section>
 
         <section className="panel account-panel">
@@ -146,9 +200,9 @@ export default function UserDashboard({
             <div><h2>Account overview</h2></div>
           </div>
           <dl className="account-details">
-            <div><dt>Scan access</dt><dd className={profile.isApproved ? "account-approved" : "account-pending"}>
-              {profile.isApproved ? <CheckCircle2 className="icon" /> : <Shield className="icon" />}
-              {profile.isApproved ? "Approved" : "Pending"}
+            <div><dt>Scan access</dt><dd className={hasActiveAccess ? "account-approved" : showTrialAvailable ? "account-trial" : showTrialUsed ? "account-trial-used" : "account-pending"}>
+              <ScanAccessIcon className="icon" />
+              {scanAccessLabel}
             </dd></div>
             <div><dt>Member since</dt><dd>{formatDate(profile.createdAt, { dateStyle: "medium" })}</dd></div>
             <div><dt>Total scans</dt><dd className="tabular">{Number(profile.scanCount) || 0}</dd></div>
@@ -156,35 +210,37 @@ export default function UserDashboard({
         </section>
       </div>
 
-      <section className="panel dashboard-recent-panel">
-        <div className="dashboard-section-heading">
-          <div><h2>Recent scans</h2></div>
-          <button className="text-link" onClick={onOpenHistory}>See all <ArrowRight className="icon" /></button>
-        </div>
-        {!scans.length ? (
-          <p className="empty-state">{error ? "Activity could not be loaded." : "No chart scans yet. Your completed scans will appear here."}</p>
-        ) : (
-          <div className="dashboard-recent-list">
-            {scans.slice(0, 5).map((scan) => (
-              <article className="dashboard-recent-item" key={scan.id}>
-                <span className={`dashboard-scan-symbol ${scan.bias === "BULLISH" ? "bullish" : scan.bias === "BEARISH" ? "bearish" : ""}`}>
-                  <ScanLine className="icon" />
-                </span>
-                <span className="dashboard-scan-description">
-                  <strong>{formatScanSymbol(scan)} <small>{scan.timeframe || ""}</small></strong>
-                  <span>
-                    {formatDate(scan.createdAt)}
-                    {hasTrackableOutcome(scan) ? ` · ${formatOutcomeLabel(scan.outcome)}` : ""}
-                  </span>
-                </span>
-                <span className={`signal-badge ${scan.bias === "BULLISH" ? "bullish" : scan.bias === "BEARISH" ? "bearish" : "neutral"}`}>
-                  {scan.bias || "Complete"}
-                </span>
-              </article>
-            ))}
+      {canViewHistory && (
+        <section className="panel dashboard-recent-panel">
+          <div className="dashboard-section-heading">
+            <div><h2>Recent scans</h2></div>
+            <button className="text-link" onClick={onOpenHistory}>See all <ArrowRight className="icon" /></button>
           </div>
-        )}
-      </section>
+          {!scans.length ? (
+            <p className="empty-state">{error ? "Activity could not be loaded." : "No chart scans yet. Your completed scans will appear here."}</p>
+          ) : (
+            <div className="dashboard-recent-list">
+              {scans.slice(0, 5).map((scan) => (
+                <article className="dashboard-recent-item" key={scan.id}>
+                  <span className={`dashboard-scan-symbol ${scan.bias === "BULLISH" ? "bullish" : scan.bias === "BEARISH" ? "bearish" : ""}`}>
+                    <ScanLine className="icon" />
+                  </span>
+                  <span className="dashboard-scan-description">
+                    <strong>{formatScanSymbol(scan)} <small>{scan.timeframe || ""}</small></strong>
+                    <span>
+                      {formatDate(scan.createdAt)}
+                      {hasTrackableOutcome(scan) ? ` · ${formatOutcomeLabel(scan.outcome)}` : ""}
+                    </span>
+                  </span>
+                  <span className={`signal-badge ${scan.bias === "BULLISH" ? "bullish" : scan.bias === "BEARISH" ? "bearish" : "neutral"}`}>
+                    {scan.bias || "Complete"}
+                  </span>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </section>
   );
 }

@@ -129,6 +129,8 @@ create table if not exists public.users (
   disabled boolean,
   status text,
   scan_count integer default 0,
+  trial_scans_remaining integer not null default 1,
+  has_used_trial_scan boolean not null default false,
   last_scan_at timestamptz,
   followup_reminder_at timestamptz,
   followup_reminder_status text,
@@ -138,6 +140,8 @@ create table if not exists public.users (
 );
 
 alter table public.users add column if not exists whatsapp_number text;
+alter table public.users add column if not exists trial_scans_remaining integer not null default 1;
+alter table public.users add column if not exists has_used_trial_scan boolean not null default false;
 
 -- Collection: paymentRequests
 create table if not exists public.payment_requests (
@@ -422,6 +426,8 @@ begin
   new.disabled := public.try_boolean(new.data->>'disabled');
   new.status := new.data->>'status';
   new.scan_count := public.try_integer(new.data->>'scanCount');
+  new.trial_scans_remaining := coalesce(public.try_integer(new.data->>'trialScansRemaining'), 0);
+  new.has_used_trial_scan := coalesce(public.try_boolean(new.data->>'hasUsedTrialScan'), false);
   new.last_scan_at := public.try_timestamptz(new.data->>'lastScanAt');
   new.followup_reminder_at := public.try_timestamptz(new.data->>'followupReminderAt');
   new.followup_reminder_status := new.data->>'followupReminderStatus';
@@ -723,6 +729,52 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------
+-- Atomic one-time free trial scan claim (used by the Supabase adapter)
+-- ---------------------------------------------------------------------------
+
+create or replace function public.claim_free_trial_scan(p_firebase_uid text)
+returns boolean
+language plpgsql
+as $$
+declare
+  affected integer;
+begin
+  update public.users
+  set data = jsonb_set(
+    jsonb_set(
+      jsonb_set(
+        coalesce(data, '{}'::jsonb),
+        '{trialScansRemaining}',
+        '0'::jsonb,
+        true
+      ),
+      '{hasUsedTrialScan}',
+      'true'::jsonb,
+      true
+    ),
+    '{updatedAt}',
+    to_jsonb(to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    true
+  )
+  where firebase_uid = p_firebase_uid
+    and coalesce(data->>'role', '') = 'user'
+    and coalesce(public.try_boolean(data->>'deletionPending'), false) = false
+    and not (
+      coalesce(public.try_boolean(data->>'isApproved'), false)
+      and (
+        coalesce(public.try_boolean(data->>'manualAccess'), false)
+        or coalesce(public.try_timestamptz(data->>'subscriptionExpiresAt'), to_timestamp(0)) > now()
+      )
+    )
+    and coalesce(public.try_boolean(data->>'hasUsedTrialScan'), false) = false
+    and coalesce(public.try_integer(data->>'trialScansRemaining'), 0) > 0;
+
+  get diagnostics affected = row_count;
+  return affected > 0;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Row Level Security
 -- ---------------------------------------------------------------------------
 
@@ -740,5 +792,28 @@ alter table public.legacy_documents enable row level security;
 revoke all on function public.increment_user_scan_count(text, text) from public, anon, authenticated;
 grant execute on function public.increment_user_scan_count(text, text) to service_role;
 
+revoke all on function public.claim_free_trial_scan(text) from public, anon, authenticated;
+grant execute on function public.claim_free_trial_scan(text) to service_role;
+
 -- No anon/authenticated policies are created on purpose. Frontend clients do
 -- not query Supabase directly; only the backend API (service_role) does.
+
+-- Optional one-time backfill: grant 1 free trial scan to existing non-subscribed
+-- users who do not yet have trial fields. Review before running in SQL Editor.
+-- update public.users
+-- set data = jsonb_set(
+--   jsonb_set(coalesce(data, '{}'::jsonb), '{trialScansRemaining}', '1'::jsonb, true),
+--   '{hasUsedTrialScan}',
+--   'false'::jsonb,
+--   true
+-- )
+-- where coalesce(data->>'role', '') = 'user'
+--   and coalesce(public.try_boolean(data->>'deletionPending'), false) = false
+--   and not (
+--     coalesce(public.try_boolean(data->>'isApproved'), false)
+--     and (
+--       coalesce(public.try_boolean(data->>'manualAccess'), false)
+--       or coalesce(public.try_timestamptz(data->>'subscriptionExpiresAt'), to_timestamp(0)) > now()
+--     )
+--   )
+--   and not (coalesce(data, '{}'::jsonb) ? 'trialScansRemaining');

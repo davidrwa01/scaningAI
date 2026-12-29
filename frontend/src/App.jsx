@@ -24,6 +24,7 @@ import { formatOutcomeLabel, getOutcomeTone, hasTrackableOutcome, isOutcomeFinal
 import { formatScanSymbol } from "./symbol.js";
 import {
   Activity,
+  ArrowRight,
   CandlestickChart,
   Copy,
   CreditCard,
@@ -32,6 +33,7 @@ import {
   Instagram,
   LayoutDashboard,
   Loader2,
+  Lock,
   LogOut,
   Menu,
   Moon,
@@ -132,6 +134,29 @@ function groupLiveMarkets(markets) {
   return [...groups.entries()];
 }
 
+function hasActiveSubscription(userProfile, now = Date.now()) {
+  if (userProfile?.role === "admin") return true;
+  const expiresAt = userProfile?.subscriptionExpiresAt
+    ? Date.parse(userProfile.subscriptionExpiresAt)
+    : NaN;
+  return userProfile?.role === "user" &&
+    userProfile.isApproved === true &&
+    (userProfile.manualAccess === true ||
+      (Number.isFinite(expiresAt) && expiresAt > now));
+}
+
+function normalizeTrialScansRemaining(value) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0;
+}
+
+function hasFreeTrialScanAvailable(userProfile, now = Date.now()) {
+  if (!userProfile || userProfile.role !== "user" || userProfile.deletionPending) return false;
+  if (hasActiveSubscription(userProfile, now)) return false;
+  return userProfile.hasUsedTrialScan !== true &&
+    normalizeTrialScansRemaining(userProfile.trialScansRemaining) > 0;
+}
+
 export default function App() {
   const { theme, toggleTheme } = useTheme();
   const [fbUser, setFbUser] = useState(null);
@@ -149,6 +174,7 @@ export default function App() {
   const [authError, setAuthError] = useState("");
   const [profileSyncWarning, setProfileSyncWarning] = useState("");
   const [profileSyncing, setProfileSyncing] = useState(false);
+  const [trialPaywallOpen, setTrialPaywallOpen] = useState(false);
   const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
   const [imagePreview, setImagePreview] = useState(null);
   const [imagePayload, setImagePayload] = useState(null);
@@ -182,6 +208,35 @@ export default function App() {
   const profileSyncRequestRef = useRef(0);
   const authUserUidRef = useRef(null);
   const fileInputRef = useRef(null);
+  const hasActiveAccess = hasActiveSubscription(profile);
+  const trialScanAvailable = hasFreeTrialScanAvailable(profile);
+  const trialScanUsed = Boolean(
+    profile &&
+    !hasActiveAccess &&
+    profile.role === "user" &&
+    !profile.deletionPending &&
+    (
+      profile.hasUsedTrialScan === true ||
+      normalizeTrialScansRemaining(profile.trialScansRemaining) === 0
+    )
+  );
+  const trialEnded = !hasActiveAccess && trialScanUsed;
+  const canViewScanner = Boolean(
+    profile && (hasActiveAccess || trialScanAvailable || trialScanUsed)
+  );
+  const canAccessWorkspace = canViewScanner;
+  const showTrialUpgradeCard = Boolean(
+    profile &&
+    trialEnded &&
+    (scanMode === "live" ? liveMarket?.analysis : result)
+  );
+  const showTrialEndedNotice = () => {
+    if (!hasActiveAccess && trialScanUsed) {
+      setTrialPaywallOpen(true);
+      return true;
+    }
+    return false;
+  };
 
   useEffect(() => {
     try {
@@ -268,6 +323,8 @@ export default function App() {
         isApproved: userProfile.isApproved === true,
         manualAccess: userProfile.manualAccess === true,
         scanCount: Number.isFinite(Number(userProfile.scanCount)) ? Number(userProfile.scanCount) : 0,
+        trialScansRemaining: normalizeTrialScansRemaining(userProfile.trialScansRemaining),
+        hasUsedTrialScan: userProfile.hasUsedTrialScan === true,
       });
       setProfileSyncWarning("");
     } catch (error) {
@@ -282,6 +339,8 @@ export default function App() {
         manualAccess: false,
         subscriptionStatus: "unsubscribed",
         scanCount: 0,
+        trialScansRemaining: 0,
+        hasUsedTrialScan: false,
       });
       const detail = error.name === "TimeoutError"
         ? "The account service took too long to respond."
@@ -327,6 +386,7 @@ export default function App() {
       setActiveTab("dashboard");
       setDashboardView("overview");
       setSidebarOpen(false);
+      setTrialPaywallOpen(false);
       if (user) {
         setAuthModalOpen(false);
         setSelectedPlanName("");
@@ -392,19 +452,22 @@ export default function App() {
     }
   }, [profile, activeTab]);
 
-  const hasActiveSubscription = (userProfile) => {
-    if (userProfile?.role === "admin") return true;
-    const expiresAt = userProfile?.subscriptionExpiresAt
-      ? Date.parse(userProfile.subscriptionExpiresAt)
-      : NaN;
-    return userProfile?.role === "user" &&
-      userProfile.isApproved === true &&
-      (userProfile.manualAccess === true ||
-        (Number.isFinite(expiresAt) && expiresAt > Date.now()));
-  };
+  useEffect(() => {
+    if (profile && activeTab === "history" && !hasActiveAccess) {
+      setActiveTab("dashboard");
+      setDashboardView("overview");
+    }
+  }, [profile, activeTab, hasActiveAccess]);
+
+  useEffect(() => {
+    if (!profile || activeTab !== "scanner" || hasActiveAccess || trialScanAvailable) {
+      setTrialPaywallOpen(false);
+    }
+  }, [profile, activeTab, hasActiveAccess, trialScanAvailable]);
 
   const processFile = (file) => {
     if (!file) return;
+    if (showTrialEndedNotice()) return;
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
       setScanError("Please choose a JPG, PNG, or WebP chart image.");
       return;
@@ -426,7 +489,7 @@ export default function App() {
 
   useEffect(() => {
     const handlePaste = (event) => {
-      if (activeTab !== "scanner" || scanMode !== "screenshot" || !hasActiveSubscription(profile)) return;
+      if (activeTab !== "scanner" || scanMode !== "screenshot" || !canAccessWorkspace) return;
       const items = event.clipboardData?.items;
       if (!items) return;
       for (const item of items) {
@@ -435,10 +498,17 @@ export default function App() {
     };
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [activeTab, profile, scanMode]);
+  }, [activeTab, canAccessWorkspace, scanMode, trialEnded]);
 
   const runScan = async () => {
-    if (!fbUser || scanning) return;
+    if (!fbUser) return;
+    if (showTrialEndedNotice()) return;
+    if (scanning) return;
+    if (!hasActiveAccess && !trialScanAvailable) {
+      setTrialPaywallOpen(true);
+      return;
+    }
+    const usingFreeTrial = !hasActiveAccess;
     if (scanMode === "screenshot" && !imagePayload) {
       setScanError("Choose a chart image before analyzing.");
       return;
@@ -514,9 +584,32 @@ export default function App() {
           lastScanAt: new Date().toISOString(),
         } : current);
       }
+      if (usingFreeTrial) {
+        setProfile((current) => current ? {
+          ...current,
+          trialScansRemaining: 0,
+          hasUsedTrialScan: true,
+        } : current);
+      }
+      setTrialPaywallOpen(false);
       invalidateApiCache(`${API_URL}/api/me`);
       invalidateApiCache(`${API_URL}/api/history`);
+      if (usingFreeTrial) {
+        void syncProfile(fbUser, { force: true });
+      }
     } catch (error) {
+      if (error?.code === "TRIAL_EXHAUSTED") {
+        setProfile((current) => current ? {
+          ...current,
+          trialScansRemaining: 0,
+          hasUsedTrialScan: true,
+        } : current);
+        invalidateApiCache(`${API_URL}/api/me`);
+        setTrialPaywallOpen(true);
+        setScanError("");
+        void syncProfile(fbUser, { force: true });
+        return;
+      }
       logFrontendError(requestMode === "live" ? "Live market analysis failed" : "Chart analysis failed", error);
       setScanError(getFriendlyErrorMessage(
         error,
@@ -530,7 +623,9 @@ export default function App() {
   };
 
   const selectScanMode = (mode) => {
-    if (scanning || mode === scanMode) return;
+    if (scanning) return;
+    if (showTrialEndedNotice()) return;
+    if (mode === scanMode) return;
     setScanMode(mode);
     setScanError("");
   };
@@ -561,7 +656,7 @@ export default function App() {
   };
 
   const checkScanOutcome = async (scanId) => {
-    if (!fbUser || !scanId || outcomeCheckingId) return;
+    if (!fbUser || !scanId || outcomeCheckingId || !hasActiveAccess) return;
     setOutcomeCheckingId(scanId);
     setOutcomeError("");
     try {
@@ -605,6 +700,7 @@ export default function App() {
   const entryAlertStatus = liveMarket?.entryAlert?.status || "";
   const shouldPollEntryAlert = Boolean(
     fbUser &&
+    hasActiveAccess &&
     entryAlertScanId &&
     (entryAlertStatus === "watching" || entryAlertStatus === "pending")
   );
@@ -659,6 +755,7 @@ export default function App() {
 
   const shouldRefreshLiveMarket = Boolean(
     fbUser &&
+    hasActiveAccess &&
     activeTab === "scanner" &&
     scanMode === "live" &&
     liveMarket?.symbol &&
@@ -769,7 +866,7 @@ export default function App() {
     liveMarket?.marketStatus,
   ]);
 
-  const canLoadHistory = hasActiveSubscription(profile);
+  const canLoadHistory = hasActiveAccess;
   useEffect(() => {
     if ((activeTab === "dashboard" || activeTab === "history") && canLoadHistory) {
       fetchHistory();
@@ -878,7 +975,7 @@ export default function App() {
         title: "Smart-Korafx | Account",
         description: "Access your Smart-Korafx account.",
       }
-      : !hasActiveSubscription(profile)
+      : !canAccessWorkspace
         ? {
           title: "Smart-Korafx | Subscription",
           description: "Manage your Smart-Korafx subscription and account access.",
@@ -978,7 +1075,7 @@ export default function App() {
     );
   }
 
-  if (!hasActiveSubscription(profile)) {
+  if (!canAccessWorkspace) {
     return (
       <WaitingApprovalPage
         fbUser={fbUser}
@@ -1051,8 +1148,10 @@ export default function App() {
             onClick={() => navigateTo("dashboard")}><LayoutDashboard className="icon" /> Dashboard</button>
           <button className={`sidebar-link ${activeTab === "scanner" ? "active" : ""}`}
             onClick={() => navigateTo("scanner")}><ScanLine className="icon" /> Chart scanner</button>
-          <button className={`sidebar-link ${activeTab === "history" ? "active" : ""}`}
-            onClick={() => navigateTo("history")}><History className="icon" /> Scan history</button>
+          {hasActiveAccess && (
+            <button className={`sidebar-link ${activeTab === "history" ? "active" : ""}`}
+              onClick={() => navigateTo("history")}><History className="icon" /> Scan history</button>
+          )}
           <p className="sidebar-label">Account</p>
           <button className={`sidebar-link ${activeTab === "billing" ? "active" : ""}`}
             onClick={() => navigateTo("billing")}><CreditCard className="icon" /> Plans & billing</button>
@@ -1079,6 +1178,14 @@ export default function App() {
             </button>
           </div>
         )}
+        {(activeTab === "dashboard" || activeTab === "scanner") && !hasActiveAccess && canAccessWorkspace && (
+          <TrialStatusBanner
+            available={trialScanAvailable}
+            showStartScan={activeTab === "dashboard"}
+            onStartScan={() => navigateTo("scanner")}
+            onUpgrade={() => navigateTo("billing")}
+          />
+        )}
         {activeTab === "dashboard" && (
           <Suspense fallback={<div className="loading-state"><Loader2 className="icon spin" /> Loading dashboard…</div>}>
             <UserDashboard
@@ -1088,9 +1195,14 @@ export default function App() {
               activity={historyActivity}
               loading={historyLoading}
               error={historyError}
+              hasActiveAccess={hasActiveAccess}
+              trialScanAvailable={trialScanAvailable}
+              trialScanUsed={trialScanUsed}
+              canViewHistory={hasActiveAccess}
               onRefresh={() => fetchHistory(true)}
               onOpenScanner={() => navigateTo("scanner")}
               onOpenHistory={() => navigateTo("history")}
+              onOpenBilling={() => navigateTo("billing")}
             />
           </Suspense>
         )}
@@ -1104,25 +1216,45 @@ export default function App() {
             <div className={`scanner-grid${scanMode === "live" ? " scanner-grid-live" : ""}`}>
               <div className="scanner-controls">
                 <div className="scan-mode-toggle" role="group" aria-label="Analysis input mode">
-                  <button type="button" className={scanMode === "screenshot" ? "active" : ""}
-                    aria-pressed={scanMode === "screenshot"} disabled={scanning}
+                  <button type="button"
+                    className={`${scanMode === "screenshot" ? "active " : ""}${trialEnded ? "is-locked" : ""}`.trim()}
+                    aria-pressed={scanMode === "screenshot"}
+                    aria-disabled={trialEnded ? "true" : undefined}
+                    disabled={scanning}
                     onClick={() => selectScanMode("screenshot")}>
                     <Upload className="icon" /> Upload Screenshot
+                    {trialEnded && <Lock className="icon lock-icon" aria-hidden="true" />}
                   </button>
-                  <button type="button" className={scanMode === "live" ? "active" : ""}
-                    aria-pressed={scanMode === "live"} disabled={scanning}
+                  <button type="button"
+                    className={`${scanMode === "live" ? "active " : ""}${trialEnded ? "is-locked" : ""}`.trim()}
+                    aria-pressed={scanMode === "live"}
+                    aria-disabled={trialEnded ? "true" : undefined}
+                    disabled={scanning}
                     onClick={() => selectScanMode("live")}>
                     <CandlestickChart className="icon" /> Live Market
+                    {trialEnded && <Lock className="icon lock-icon" aria-hidden="true" />}
                   </button>
                 </div>
                 {scanMode === "screenshot" ? (
-                  <button className={`upload-zone ${imagePreview ? "has-image" : ""}`}
-                    onClick={() => fileInputRef.current?.click()}
+                  <button type="button"
+                    className={`upload-zone ${imagePreview ? "has-image " : ""}${trialEnded ? "is-locked" : ""}`.trim()}
+                    aria-disabled={trialEnded ? "true" : undefined}
+                    onClick={() => {
+                      if (showTrialEndedNotice()) return;
+                      fileInputRef.current?.click();
+                    }}
                     onDragOver={(event) => event.preventDefault()}
                     onDrop={(event) => { event.preventDefault(); processFile(event.dataTransfer.files[0]); }}>
                     <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="visually-hidden"
                       onChange={(event) => processFile(event.target.files[0])} />
-                    {imagePreview ? <img src={imagePreview} alt="Selected chart preview" /> : (
+                    {trialEnded ? (
+                      <span className="upload-prompt upload-prompt-locked">
+                        <span className="upload-icon"><Lock aria-hidden="true" /></span>
+                        <strong>Chart upload is locked</strong>
+                        <span>Please upgrade your subscription, the trial is ended.</span>
+                        <small>Choose a plan below to continue uploading charts.</small>
+                      </span>
+                    ) : imagePreview ? <img src={imagePreview} alt="Selected chart preview" /> : (
                       <span className="upload-prompt"><span className="upload-icon"><Upload /></span>
                         <strong>Choose a chart image</strong><span>Browse, drag and drop, or paste a chart</span>
                         <small>JPG, PNG, or WebP</small></span>
@@ -1174,11 +1306,16 @@ export default function App() {
                   <input value={notes} onChange={(event) => setNotes(event.target.value)}
                     placeholder="Pair, session, or market context…" />
                 </label>
-                <button className="button button-primary button-full scan-button"
-                  onClick={runScan} disabled={(scanMode === "screenshot" && !imagePayload) || scanning}>
+                <button type="button"
+                  className={`button button-primary button-full scan-button${trialEnded ? " is-locked" : ""}`}
+                  aria-disabled={trialEnded ? "true" : undefined}
+                  onClick={runScan}
+                  disabled={!trialEnded && ((scanMode === "screenshot" && !imagePayload) || scanning)}>
                   {scanning
                     ? <><Loader2 className="icon spin" /> Analyzing {scanMode === "live" ? "market" : "chart"}…</>
-                    : <><Sparkles className="icon" /> Analyze {scanMode === "live" ? "market" : "chart"}</>}
+                    : trialEnded
+                      ? <><Lock className="icon" aria-hidden="true" /> Analyze {scanMode === "live" ? "market" : "chart"}</>
+                      : <><Sparkles className="icon" /> Analyze {scanMode === "live" ? "market" : "chart"}</>}
                 </button>
                 {scanError && <div className="inline-error">{scanError}</div>}
               </div>
@@ -1215,19 +1352,29 @@ export default function App() {
                     outcomeError={outcomeError}
                     entryAlert={liveMarket?.entryAlert || null}
                     onCheckOutcome={
-                      liveMarket?.scanId
+                      hasActiveAccess && liveMarket?.scanId
                         ? () => checkScanOutcome(liveMarket.scanId)
                         : null
                     }
                   />
+                  {showTrialUpgradeCard && (
+                    <TrialUpgradeCard onUpgrade={() => navigateTo("billing")} />
+                  )}
                 </div>
-              ) : <AnalysisPanel result={result} />}
+              ) : (
+                <div className="live-analysis-column">
+                  <AnalysisPanel result={result} />
+                  {showTrialUpgradeCard && (
+                    <TrialUpgradeCard onUpgrade={() => navigateTo("billing")} />
+                  )}
+                </div>
+              )}
             </div>
             <EducationalDisclaimer />
           </section>
         )}
 
-        {activeTab === "history" && (
+        {activeTab === "history" && hasActiveAccess && (
           <section className="history-page">
             <div className="page-heading">
               <div>
@@ -1351,6 +1498,15 @@ export default function App() {
         </nav>
       </footer>
       <KodaAssistant fbUser={fbUser} apiUrl={API_URL} />
+      {trialPaywallOpen && !hasActiveAccess && (
+        <TrialPaywallPrompt
+          onDismiss={() => setTrialPaywallOpen(false)}
+          onUpgrade={() => {
+            setTrialPaywallOpen(false);
+            navigateTo("billing");
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -1514,6 +1670,116 @@ function AuthDialog({
           </>
         )}
         <ThemeButton theme={theme} toggleTheme={toggleTheme} />
+      </section>
+    </div>
+  );
+}
+
+function TrialStatusBanner({ available, showStartScan = false, onStartScan, onUpgrade }) {
+  return (
+    <section className={`trial-status-banner ${available ? "available" : "used"}`} aria-label="Free trial status">
+      <span className="trial-status-icon" aria-hidden="true">
+        {available ? <Sparkles /> : <Lock />}
+      </span>
+      <div className="trial-status-copy">
+        <p className="trial-status-kicker">{available ? "FREE TRIAL" : "TRIAL COMPLETE"}</p>
+        <h2>{available ? "1 Free Trial Scan Available" : "Free trial scan used"}</h2>
+        <p>
+          {available
+            ? "Run one full chart analysis and preview how SMART-KORAFX scans the market."
+            : "Upgrade with MTN MoMo or Binance to keep scanning and unlock your full workspace."}
+        </p>
+      </div>
+      <div className="trial-status-actions">
+        {available ? (
+          showStartScan && (
+            <button type="button" className="button button-primary" onClick={onStartScan}>
+              Start free scan <ArrowRight className="icon" />
+            </button>
+          )
+        ) : (
+          <button type="button" className="button button-primary" onClick={onUpgrade}>
+            Upgrade subscription <ArrowRight className="icon" />
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function TrialUpgradeCard({ onUpgrade }) {
+  return (
+    <section className="trial-upgrade-card" aria-label="Upgrade to continue scanning">
+      <div className="trial-upgrade-heading">
+        <span className="trial-upgrade-icon" aria-hidden="true"><Lock /></span>
+        <div>
+          <p className="trial-upgrade-kicker">FREE TRIAL COMPLETE</p>
+          <h3>Unlock full chart scanning</h3>
+        </div>
+      </div>
+      <p className="trial-upgrade-copy">
+        Your free trial scan has been used. Upgrade to continue scanning charts, tracking setups, and saving your history.
+      </p>
+      <div className="trial-upgrade-methods" aria-label="Accepted payment methods">
+        <span>MTN MoMo</span>
+        <span>Binance</span>
+      </div>
+      <button type="button" className="button button-primary button-full" onClick={onUpgrade}>
+        Upgrade subscription <ArrowRight className="icon" />
+      </button>
+    </section>
+  );
+}
+
+function TrialPaywallPrompt({ onUpgrade, onDismiss }) {
+  useEffect(() => {
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") onDismiss?.();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onDismiss]);
+
+  return (
+    <div
+      className="trial-paywall-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onDismiss?.();
+      }}
+    >
+      <section
+        className="trial-paywall-prompt"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="trial-ended-title"
+        aria-describedby="trial-ended-message"
+      >
+        <button
+          type="button"
+          className="trial-paywall-close"
+          onClick={onDismiss}
+          aria-label="Close upgrade notice"
+        >
+          <X className="icon" />
+        </button>
+        <span className="trial-paywall-icon" aria-hidden="true"><Lock /></span>
+        <p className="trial-paywall-kicker">TRIAL ENDED</p>
+        <h3 id="trial-ended-title">Unlock your chart scanner</h3>
+        <p className="trial-paywall-message" id="trial-ended-message">
+          Please upgrade your subscription, the trial is ended.
+        </p>
+        <div className="trial-paywall-methods" aria-label="Accepted payment methods">
+          <span>MTN MoMo</span>
+          <span>Binance</span>
+        </div>
+        <button
+          type="button"
+          className="button button-primary button-full"
+          onClick={onUpgrade}
+          autoFocus
+        >
+          Upgrade subscription <ArrowRight className="icon" />
+        </button>
       </section>
     </div>
   );

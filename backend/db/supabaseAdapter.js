@@ -580,6 +580,17 @@ export function createSupabaseAdapter({ getClient } = {}) {
     throw notFoundError(info.collectionSegments.concat(info.id).join("/"));
   }
 
+  async function claimFreeTrialScan(uid) {
+    if (typeof uid !== "string" || !uid.trim()) {
+      throw invalidArgument("claimFreeTrialScan() requires a user ID.");
+    }
+    const supabase = client();
+    const response = await runQuery(supabase.rpc("claim_free_trial_scan", {
+      p_firebase_uid: uid,
+    }));
+    return response.data === true || response.data === "true";
+  }
+
   async function readRowByRef(ref) {
     const info = resolveDocumentSegments(ref._segments);
     const supabase = client();
@@ -1235,6 +1246,7 @@ export function createSupabaseAdapter({ getClient } = {}) {
       return new WriteBatch();
     },
     runTransaction,
+    claimFreeTrialScan,
     recursiveDelete,
   };
 }

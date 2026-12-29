@@ -81,6 +81,7 @@ const DEFAULT_LOCAL_PAYMENT_METHODS = [
 ];
 const MAX_PAYMENT_PROOF_BYTES = 600 * 1024;
 const PAYMENT_PROOF_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const TRIAL_EXHAUSTED_MESSAGE = "Your free trial scan has been used. Upgrade to continue scanning.";
 const MAX_SCAN_IMAGE_BYTES = 8 * 1024 * 1024;
 const SCAN_IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MARKET_SYMBOL_PATTERN = /^[A-Z]+:[A-Z]{3}_[A-Z]{3}$/;
@@ -243,6 +244,8 @@ const ADMIN_USER_FIELDS = [
   "disabled",
   "status",
   "scanCount",
+  "trialScansRemaining",
+  "hasUsedTrialScan",
   "lastScanAt",
   "createdAt",
 ];
@@ -920,6 +923,25 @@ function hasActiveSubscription(userProfile, now = Date.now()) {
   if (userProfile.manualAccess === true) return true;
   const expiry = getExpiryTimestamp(userProfile.subscriptionExpiresAt);
   return expiry !== null && expiry > now;
+}
+
+function normalizeTrialScansRemaining(value) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0;
+}
+
+function hasFreeTrialScanAvailable(userProfile, now = Date.now()) {
+  if (!userProfile || userProfile.role !== "user" || userProfile.deletionPending) return false;
+  if (hasActiveSubscription(userProfile, now)) return false;
+  return userProfile.hasUsedTrialScan !== true &&
+    normalizeTrialScansRemaining(userProfile.trialScansRemaining) > 0;
+}
+
+function createTrialExhaustedError() {
+  const error = new Error(TRIAL_EXHAUSTED_MESSAGE);
+  error.status = 403;
+  error.code = "TRIAL_EXHAUSTED";
+  return error;
 }
 
 function isValidEmailAddress(email) {
@@ -2004,6 +2026,8 @@ async function verifyUser(req, res, next) {
           isApproved: isDefaultAdmin ? true : false,
           subscriptionStatus: isDefaultAdmin ? "active" : "unsubscribed",
           scanCount: 0,
+          trialScansRemaining: 1,
+          hasUsedTrialScan: false,
           whatsappNumber: "",
           createdAt: new Date().toISOString(),
         };
@@ -2032,6 +2056,8 @@ async function verifyUser(req, res, next) {
           manualAccess: existingProfile.manualAccess === true,
           subscriptionStatus: existingProfile.subscriptionStatus || "unsubscribed",
           scanCount: Number.isFinite(Number(existingProfile.scanCount)) ? Number(existingProfile.scanCount) : 0,
+          trialScansRemaining: normalizeTrialScansRemaining(existingProfile.trialScansRemaining),
+          hasUsedTrialScan: existingProfile.hasUsedTrialScan === true,
         };
       }
 
@@ -2743,7 +2769,7 @@ app.get("/api/payments/my/:paymentId/proof", verifyUser, async (req, res) => {
   }
 });
 
-// Route: Analyze Forex Chart (Protected by verifyUser + requireActiveSubscription)
+// Route: Analyze Forex Chart (Protected by verifyUser + active subscription or free trial)
 const scanDedupeEntries = new Map();
 const DATABASE_WRITE_TIMEOUT_MS = 20_000;
 const DATABASE_WRITE_COOLDOWN_MS = 60_000;
@@ -2819,8 +2845,16 @@ function runDedupedScanRequest(key, execute) {
   return promise;
 }
 
-app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) => {
+app.post("/api/scan", verifyUser, async (req, res) => {
   try {
+    const hasActiveAccess = hasActiveSubscription(req.userProfile);
+    const usingFreeTrial = !hasActiveAccess;
+    if (usingFreeTrial && !hasFreeTrialScanAvailable(req.userProfile)) {
+      return res.status(403).json({
+        error: TRIAL_EXHAUSTED_MESSAGE,
+        code: "TRIAL_EXHAUSTED",
+      });
+    }
     if (isDatabaseWriteBlocked()) {
       return res.status(503).json({
         error: getDatabaseWriteUnavailableError().message,
@@ -2916,6 +2950,11 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
         };
       }
 
+      if (usingFreeTrial) {
+        const claimed = await commitDatabaseWrites(() => db.claimFreeTrialScan(req.userProfile.uid));
+        if (!claimed) throw createTrialExhaustedError();
+      }
+
       const userRef = db.collection("users").doc(req.userProfile.uid);
       const scanRef = userRef.collection("scans").doc();
       const scanCreatedAt = new Date().toISOString();
@@ -3001,6 +3040,7 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
       patchCachedProfile(req.userProfile.uid, {
         scanCount: (Number(req.userProfile.scanCount) || 0) + 1,
         lastScanAt: scanCreatedAt,
+        ...(usingFreeTrial ? { trialScansRemaining: 0, hasUsedTrialScan: true } : {}),
       });
       userDataCache.deleteByPrefix(`history:${req.userProfile.uid}:`);
 
@@ -3029,6 +3069,9 @@ app.post("/api/scan", verifyUser, requireActiveSubscription, async (req, res) =>
 
     res.json(payload);
   } catch (err) {
+    if (err?.code === "TRIAL_EXHAUSTED") {
+      return res.status(403).json({ error: TRIAL_EXHAUSTED_MESSAGE, code: "TRIAL_EXHAUSTED" });
+    }
     console.error("Scan error:", err);
     if (isDatabaseUnavailableError(err)) {
       return sendDatabaseUnavailable(res, err);

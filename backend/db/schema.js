@@ -27,6 +27,8 @@ const USERS = {
     disabled: "disabled",
     status: "status",
     scanCount: "scan_count",
+    trialScansRemaining: "trial_scans_remaining",
+    hasUsedTrialScan: "has_used_trial_scan",
     lastScanAt: "last_scan_at",
     followupReminderAt: "followup_reminder_at",
     followupReminderStatus: "followup_reminder_status",

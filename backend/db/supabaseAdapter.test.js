@@ -404,17 +404,40 @@ function createFakeSupabase() {
       return new Builder(table);
     },
     rpc(functionName, args) {
-      if (functionName !== "increment_user_scan_count") {
-        return Promise.resolve({ data: null, error: { code: "PGRST202", message: "unknown function" } });
+      if (functionName === "increment_user_scan_count") {
+        const userRow = rows("users").find((row) => row.firebase_uid === args.p_firebase_uid);
+        if (!userRow) return Promise.resolve({ data: false, error: null });
+        userRow.data = {
+          ...userRow.data,
+          scanCount: (Number(userRow.data.scanCount) || 0) + 1,
+          lastScanAt: args.p_last_scan_at,
+        };
+        return Promise.resolve({ data: true, error: null });
       }
-      const userRow = rows("users").find((row) => row.firebase_uid === args.p_firebase_uid);
-      if (!userRow) return Promise.resolve({ data: false, error: null });
-      userRow.data = {
-        ...userRow.data,
-        scanCount: (Number(userRow.data.scanCount) || 0) + 1,
-        lastScanAt: args.p_last_scan_at,
-      };
-      return Promise.resolve({ data: true, error: null });
+      if (functionName === "claim_free_trial_scan") {
+        const userRow = rows("users").find((row) => row.firebase_uid === args.p_firebase_uid);
+        if (!userRow) return Promise.resolve({ data: false, error: null });
+        const user = userRow.data || {};
+        const expiry = user.subscriptionExpiresAt ? Date.parse(user.subscriptionExpiresAt) : NaN;
+        const hasActiveAccess =
+          user.isApproved === true &&
+          (user.manualAccess === true || (Number.isFinite(expiry) && expiry > Date.now()));
+        const canClaim =
+          user.role === "user" &&
+          user.deletionPending !== true &&
+          !hasActiveAccess &&
+          user.hasUsedTrialScan !== true &&
+          (Number(user.trialScansRemaining) || 0) > 0;
+        if (!canClaim) return Promise.resolve({ data: false, error: null });
+        userRow.data = {
+          ...user,
+          trialScansRemaining: 0,
+          hasUsedTrialScan: true,
+          updatedAt: new Date().toISOString(),
+        };
+        return Promise.resolve({ data: true, error: null });
+      }
+      return Promise.resolve({ data: null, error: { code: "PGRST202", message: "unknown function" } });
     },
     setNextError(error, match = null) {
       nextError = error;
@@ -644,6 +667,55 @@ test("subcollections, batches, scan increments, transactions, and recursive dele
   await db.recursiveDelete(userRef);
   assert.equal((await userRef.get()).exists, false);
   assert.equal((await db.collection("users").doc("u2").get()).exists, true);
+});
+
+test("claimFreeTrialScan atomically claims only once and requires an eligible user", async () => {
+  const fake = createFakeSupabase();
+  const db = createSupabaseAdapter({ getClient: () => fake });
+  const setUser = (uid, data) => db.collection("users").doc(uid).set({
+    uid,
+    role: "user",
+    trialScansRemaining: 1,
+    hasUsedTrialScan: false,
+    createdAt: iso(1),
+    ...data,
+  });
+
+  await setUser("u1", { email: "u1@example.com", isApproved: false });
+  assert.equal(await db.claimFreeTrialScan("u1"), true);
+  let user = fake.rows("users").find((row) => row.firebase_uid === "u1");
+  assert.equal(user.data.trialScansRemaining, 0);
+  assert.equal(user.data.hasUsedTrialScan, true);
+  assert.equal(typeof user.data.updatedAt, "string");
+  assert.equal(await db.claimFreeTrialScan("u1"), false);
+
+  await setUser("u2", {
+    email: "u2@example.com",
+    isApproved: true,
+    manualAccess: true,
+  });
+  await setUser("u3", {
+    email: "u3@example.com",
+    isApproved: true,
+    subscriptionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  await setUser("u4", {
+    email: "u4@example.com",
+    isApproved: false,
+    hasUsedTrialScan: true,
+    trialScansRemaining: 0,
+  });
+
+  assert.equal(await db.claimFreeTrialScan("u2"), false);
+  assert.equal(await db.claimFreeTrialScan("u3"), false);
+  assert.equal(await db.claimFreeTrialScan("u4"), false);
+  assert.equal(await db.claimFreeTrialScan("missing"), false);
+  assert.equal(fake.rows("users").find((row) => row.firebase_uid === "u2").data.trialScansRemaining, 1);
+
+  await assert.rejects(
+    db.claimFreeTrialScan(""),
+    (error) => error.code === "INVALID_ARGUMENT" && error.status === 400
+  );
 });
 
 test("failed transactions and batches restore prior document state", async () => {
