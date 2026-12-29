@@ -1,6 +1,5 @@
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { getMessaging } from "firebase-admin/messaging";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -36,4 +35,3 @@ if (!getApps().length) {
 }
 
 export const auth = getAuth();
-export const messaging = getMessaging();

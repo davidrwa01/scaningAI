@@ -5,7 +5,6 @@ import {
   ArrowRight,
   BarChart3,
   Bell,
-  BellRing,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -47,7 +46,6 @@ import {
 } from "lucide-react";
 import AdminPayments, { PaymentRecipientSettings } from "./AdminPayments.jsx";
 import AdminPerformanceMetrics from "./AdminPerformanceMetrics.jsx";
-import AdminPushNotifications from "./AdminPushNotifications.jsx";
 import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
@@ -92,7 +90,6 @@ const ADMIN_NAV_GROUPS = [
     label: "Communication",
     items: [
       { id: "emails", view: "emails", label: "Email Management", icon: Mail },
-      { id: "push-notifications", view: "push-notifications", label: "Push Notifications", icon: BellRing },
       { id: "notifications", view: "notifications", label: "Notifications", icon: Bell },
     ],
   },
@@ -160,11 +157,6 @@ const ADMIN_VIEW_META = {
     group: "Communication",
     title: "Email Management",
     description: "Automation controls, manual campaigns, and delivery history.",
-  },
-  "push-notifications": {
-    group: "Communication",
-    title: "Push Notifications",
-    description: "Send phone alerts to users and review delivery history.",
   },
   notifications: {
     group: "Communication",
@@ -2170,14 +2162,6 @@ export default function AdminDashboard({
       );
     }
 
-    if (activeView === "push-notifications") {
-      return (
-        <div className="adm-view">
-          <AdminPushNotifications fbUser={fbUser} apiUrl={apiUrl} users={users} />
-        </div>
-      );
-    }
-
     if (activeView === "notifications") {
       const failedEmailCount = emailLogs.filter((entry) => entry.status === "failed").length;
       const notifications = [];
@@ -2385,14 +2369,6 @@ export default function AdminDashboard({
           description: "Toggle automation, send campaigns, and review delivery history.",
           meta: "Automation, campaigns & delivery logs",
           action: "Open email center",
-        },
-        {
-          view: "push-notifications",
-          icon: <BellRing />,
-          title: "Push notifications",
-          description: "Send phone alerts to users and review delivery history.",
-          meta: "Phone alerts & broadcast history",
-          action: "Open push notifications",
         },
         {
           view: "analytics",

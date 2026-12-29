@@ -12,7 +12,6 @@ const USERS = {
     email: "email",
     displayName: "display_name",
     whatsappNumber: "whatsapp_number",
-    fcmToken: "fcm_token",
     role: "role",
     isApproved: "is_approved",
     manualAccess: "manual_access",
@@ -234,24 +233,6 @@ const EMAIL_NOTIFICATION_STATES = {
   },
 };
 
-const NOTIFICATIONS = {
-  table: "notifications",
-  idColumn: "id",
-  pkColumns: ["id"],
-  parentColumn: null,
-  fieldColumns: {
-    title: "title",
-    message: "message",
-    audience: "audience",
-    targetUserId: "target_user_id",
-    actionUrl: "action_url",
-    sentCount: "sent_count",
-    failedCount: "failed_count",
-    createdBy: "created_by",
-    createdAt: "created_at",
-  },
-};
-
 const LEGACY_DOCUMENTS = {
   table: "legacy_documents",
   idColumn: "doc_id",
@@ -274,7 +255,6 @@ export const TABLES = Object.freeze({
   settings: SETTINGS,
   emailLogs: EMAIL_LOGS,
   emailNotificationStates: EMAIL_NOTIFICATION_STATES,
-  notifications: NOTIFICATIONS,
   legacyDocuments: LEGACY_DOCUMENTS,
 });
 
@@ -286,7 +266,6 @@ export const TOP_LEVEL_COLLECTIONS = Object.freeze({
   settings: SETTINGS,
   emailLogs: EMAIL_LOGS,
   emailNotificationStates: EMAIL_NOTIFICATION_STATES,
-  notifications: NOTIFICATIONS,
 });
 
 export const SUBCOLLECTIONS = Object.freeze({
@@ -302,7 +281,6 @@ export const COLLECTION_TABLE_NAMES = Object.freeze({
   settings: "settings",
   emailLogs: "email_logs",
   emailNotificationStates: "email_notification_states",
-  notifications: "notifications",
 });
 
 export function resolveCollectionPath(segments) {

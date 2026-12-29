@@ -18,7 +18,6 @@ import WaitingApprovalPage from "./WaitingApprovalPage.jsx";
 import WhatsAppGate from "./WhatsAppGate.jsx";
 import KodaAssistant from "./KodaAssistant.jsx";
 import LandingPage from "./LandingPage.jsx";
-import PushNotificationsBridge from "./PushNotificationsBridge.jsx";
 import usePageSeo from "./usePageSeo.js";
 import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
 import { formatOutcomeLabel, getOutcomeTone, hasTrackableOutcome, isOutcomeFinal } from "./outcome.js";
@@ -61,24 +60,6 @@ const SCAN_RETRY_DELAY_MS = 4_000;
 const LIVE_MARKET_REFRESH_MS = 10_000;
 const LIVE_MARKET_DELAYED_REFRESH_MS = 30_000;
 const LIVE_MARKET_CLOSED_REFRESH_MS = 60_000;
-
-function resolvePushRoute(rawUrl) {
-  try {
-    const base = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    const { pathname } = new URL(rawUrl || "/", base);
-    const path = pathname.toLowerCase();
-    if (path.startsWith("/scanner")) return { tab: "scanner", dashboardView: "overview" };
-    if (path.startsWith("/billing") || path.startsWith("/plans")) return { tab: "billing", dashboardView: "overview" };
-    if (path.startsWith("/history")) return { tab: "history", dashboardView: "overview" };
-    if (path.startsWith("/admin")) return { tab: "admin", dashboardView: "overview" };
-    if (path.startsWith("/dashboard/account")) return { tab: "dashboard", dashboardView: "account" };
-    if (path.startsWith("/dashboard/activity")) return { tab: "dashboard", dashboardView: "activity" };
-    if (path.startsWith("/dashboard/recent")) return { tab: "dashboard", dashboardView: "recent" };
-    return { tab: "dashboard", dashboardView: "overview" };
-  } catch {
-    return { tab: "dashboard", dashboardView: "overview" };
-  }
-}
 
 function isRetryableScanError(error) {
   if (!error) return false;
@@ -153,14 +134,11 @@ function groupLiveMarkets(markets) {
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
-  const initialRouteRef = useRef(
-    resolvePushRoute(typeof window !== "undefined" ? window.location.href : "/")
-  );
   const [fbUser, setFbUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState(() => initialRouteRef.current?.tab || "dashboard");
-  const [dashboardView, setDashboardView] = useState(() => initialRouteRef.current?.dashboardView || "overview");
+  const [activeTab, setActiveTab] = useState("dashboard");
+  const [dashboardView, setDashboardView] = useState("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
   const [forgotPassword, setForgotPassword] = useState(false);
@@ -346,10 +324,8 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       authUserUidRef.current = user?.uid || null;
       setFbUser(user);
-      const pendingRoute = initialRouteRef.current;
-      if (user && pendingRoute) initialRouteRef.current = null;
-      setActiveTab(user && pendingRoute ? pendingRoute.tab : "dashboard");
-      setDashboardView(user && pendingRoute ? pendingRoute.dashboardView : "overview");
+      setActiveTab("dashboard");
+      setDashboardView("overview");
       setSidebarOpen(false);
       if (user) {
         setAuthModalOpen(false);
@@ -892,22 +868,6 @@ export default function App() {
     setSidebarOpen(false);
   };
 
-  const handlePushNavigate = (rawUrl) => {
-    const route = resolvePushRoute(rawUrl);
-    const safeTab = route.tab === "admin" && profile?.role !== "admin" ? "dashboard" : route.tab;
-    setActiveTab(safeTab);
-    setDashboardView(route.dashboardView || "overview");
-    setSidebarOpen(false);
-    if (typeof window !== "undefined") {
-      try {
-        const nextPath = safeTab === "dashboard"
-          ? (route.dashboardView !== "overview" ? `/dashboard/${route.dashboardView}` : "/")
-          : `/${safeTab}`;
-        window.history.replaceState(null, "", nextPath);
-      } catch {}
-    }
-  };
-
   const pageSeo = !fbUser
     ? {
       title: "Smart-Korafx | AI Forex Chart Analysis & Trading Insights",
@@ -936,14 +896,9 @@ export default function App() {
   usePageSeo(pageSeo.title, pageSeo.description);
 
   if (authLoading) {
-    return (
-      <>
-        <div className="screen-center" role="status" aria-label="Loading">
-          <Loader2 className="icon spin loading-icon" />
-        </div>
-        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
-      </>
-    );
+    return <div className="screen-center" role="status" aria-label="Loading">
+      <Loader2 className="icon spin loading-icon" />
+    </div>;
   }
 
   if (!fbUser) {
@@ -986,88 +941,75 @@ export default function App() {
             setAuthError("");
           }}
         />
-        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
       </>
     );
   }
 
   if (!profile) {
     return (
-      <>
-        <div className="auth-screen">
-          <section className="auth-panel profile-sync-panel">
-            <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
-            <h1>Connect to your account</h1>
-            <p className="muted auth-subtitle">Your sign-in succeeded, but the workspace profile is not available yet.</p>
-            {authError && <div className="inline-error">{authError}</div>}
-            <div className="auth-retry">
-              <button className="button button-primary button-full" onClick={() => syncProfile(fbUser, { force: true })}>
-                Retry connection
-              </button>
-              <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
-                Sign out
-              </button>
-            </div>
-            <ThemeButton theme={theme} toggleTheme={toggleTheme} />
-          </section>
-        </div>
-        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
-      </>
+      <div className="auth-screen">
+        <section className="auth-panel profile-sync-panel">
+          <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
+          <h1>Connect to your account</h1>
+          <p className="muted auth-subtitle">Your sign-in succeeded, but the workspace profile is not available yet.</p>
+          {authError && <div className="inline-error">{authError}</div>}
+          <div className="auth-retry">
+            <button className="button button-primary button-full" onClick={() => syncProfile(fbUser, { force: true })}>
+              Retry connection
+            </button>
+            <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
+              Sign out
+            </button>
+          </div>
+          <ThemeButton theme={theme} toggleTheme={toggleTheme} />
+        </section>
+      </div>
     );
   }
 
   if (!String(profile.whatsappNumber || "").trim()) {
     return (
-      <>
-        <WhatsAppGate
-          fbUser={fbUser}
-          apiUrl={API_URL}
-          profile={profile}
-          onSaved={handleWhatsappSaved}
-        />
-        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
-      </>
+      <WhatsAppGate
+        fbUser={fbUser}
+        apiUrl={API_URL}
+        profile={profile}
+        onSaved={handleWhatsappSaved}
+      />
     );
   }
 
   if (!hasActiveSubscription(profile)) {
     return (
-      <>
-        <WaitingApprovalPage
-          fbUser={fbUser}
-          profile={profile}
-          apiUrl={API_URL}
-          theme={theme}
-          toggleTheme={toggleTheme}
-          initialPlanId={selectedPlanId}
-          profileSyncWarning={profileSyncWarning}
-          profileSyncing={profileSyncing}
-          onProfileRefresh={(force) => syncProfile(fbUser, { force: force === true })}
-          onSignOut={() => signOut(auth)}
-        />
-        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
-      </>
+      <WaitingApprovalPage
+        fbUser={fbUser}
+        profile={profile}
+        apiUrl={API_URL}
+        theme={theme}
+        toggleTheme={toggleTheme}
+        initialPlanId={selectedPlanId}
+        profileSyncWarning={profileSyncWarning}
+        profileSyncing={profileSyncing}
+        onProfileRefresh={(force) => syncProfile(fbUser, { force: force === true })}
+        onSignOut={() => signOut(auth)}
+      />
     );
   }
 
   if (activeTab === "admin" && profile.role === "admin") {
     return (
-      <>
-        <Suspense fallback={<div className="screen-center" role="status" aria-label="Loading admin dashboard">
-          <Loader2 className="icon spin loading-icon" />
-        </div>}>
-          <AdminDashboard
-            fbUser={fbUser}
-            profile={profile}
-            apiUrl={API_URL}
-            theme={theme}
-            toggleTheme={toggleTheme}
-            onExit={() => navigateTo("dashboard")}
-            onSignOut={() => signOut(auth)}
-          />
-        </Suspense>
-        <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
-      </>
+      <Suspense fallback={<div className="screen-center" role="status" aria-label="Loading admin dashboard">
+        <Loader2 className="icon spin loading-icon" />
+      </div>}>
+        <AdminDashboard
+          fbUser={fbUser}
+          profile={profile}
+          apiUrl={API_URL}
+          theme={theme}
+          toggleTheme={toggleTheme}
+          onExit={() => navigateTo("dashboard")}
+          onSignOut={() => signOut(auth)}
+        />
+      </Suspense>
     );
   }
 
@@ -1409,7 +1351,6 @@ export default function App() {
         </nav>
       </footer>
       <KodaAssistant fbUser={fbUser} apiUrl={API_URL} />
-      <PushNotificationsBridge fbUser={fbUser} apiUrl={API_URL} onNavigate={handlePushNavigate} />
     </div>
   );
 }
