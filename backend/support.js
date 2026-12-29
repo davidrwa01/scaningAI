@@ -199,11 +199,34 @@ export function createSupportService({
   getClient,
   now = () => new Date(),
   idGenerator = randomUUID,
+  onUserMessage = null,
+  onAdminReply = null,
+  logger = console,
 } = {}) {
   function currentDate() {
     const value = typeof now === "function" ? now() : new Date();
     const date = value instanceof Date ? value : new Date(value);
     return Number.isNaN(date.getTime()) ? new Date() : date;
+  }
+
+  function notifyInBackground(callback, event, label) {
+    if (typeof callback !== "function") return;
+    try {
+      const pending = callback(event);
+      if (pending && typeof pending.then === "function") {
+        Promise.resolve(pending).catch((error) => {
+          try {
+            logger?.error?.(`${label} notification failed:`, error?.code || "", error?.message || error);
+          } catch {
+          }
+        });
+      }
+    } catch (error) {
+      try {
+        logger?.error?.(`${label} notification failed:`, error?.code || "", error?.message || error);
+      } catch {
+      }
+    }
   }
 
   async function withSupportDatabase(operation, fallbackMessage) {
@@ -377,11 +400,17 @@ export function createSupportService({
         throw error;
       }
 
-      return {
+      const result = {
         ok: true,
         message: mapMessage(messageRow),
         conversation: mapConversation(updatedConversation, profile, nowMs),
       };
+      notifyInBackground(onUserMessage, {
+        conversation: result.conversation,
+        message: result.message,
+        userProfile: profile,
+      }, "Support user message");
+      return result;
     }, "Could not send support message.");
   }
 
@@ -504,7 +533,13 @@ export function createSupportService({
         throw error;
       }
 
-      return { ok: true, message: mapMessage(messageRow) };
+      const result = { ok: true, message: mapMessage(messageRow) };
+      notifyInBackground(onAdminReply, {
+        conversation: { id: conversation.id, userId: conversation.user_id },
+        message: result.message,
+        adminProfile: adminProfile ? { uid: adminProfile.uid } : null,
+      }, "Support admin reply");
+      return result;
     }, "Could not send support reply.");
   }
 

@@ -4,7 +4,7 @@ import cors from "cors";
 import { createHash } from "node:crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 import { Agent, setGlobalDispatcher } from "undici";
-import { auth } from "./firebaseAdmin.js";
+import { auth, messaging } from "./firebaseAdmin.js";
 import { AggregateField, FieldValue, db, getSupabaseClient } from "./db/supabaseClient.js";
 import { createTtlCache, isDatabaseRateLimitError } from "./cache.js";
 import { customAdminEmail, sendAdminEmailBatch, sendTransactionalEmail } from "./emailService.js";
@@ -14,6 +14,10 @@ import { buildOutcomeSetup, evaluateSetupOutcome, SMC_OUTCOMES } from "./smc.js"
 import { analyzeTopDownCandles } from "./topDown.js";
 import { createEconomicCalendar } from "./economicCalendar.js";
 import { createSupportService, SupportValidationError } from "./support.js";
+import {
+  createPushNotificationService,
+  PushValidationError,
+} from "./pushNotifications.js";
 import {
   buildScanActivityDays,
   createScanActivitySummary,
@@ -431,6 +435,13 @@ function sendSupportRouteError(res, label, error, fallbackMessage) {
   }
   if (error?.code === "SUPPORT_CONVERSATION_NOT_FOUND") {
     return res.status(404).json({ error: "Support conversation not found." });
+  }
+  return sendRouteError(res, label, error, fallbackMessage);
+}
+
+function sendPushRouteError(res, label, error, fallbackMessage) {
+  if (error instanceof PushValidationError || error?.code === "INVALID_PUSH_SUBSCRIPTION") {
+    return res.status(400).json({ error: error.message });
   }
   return sendRouteError(res, label, error, fallbackMessage);
 }
@@ -2180,8 +2191,15 @@ const emailNotifications = createEmailNotifications({
   hasActiveSubscription,
 });
 
+const pushNotificationService = createPushNotificationService({
+  getClient: getSupabaseClient,
+  getMessagingClient: () => messaging,
+});
+
 const supportService = createSupportService({
   getClient: getSupabaseClient,
+  onUserMessage: (event) => pushNotificationService.notifyAdminsOfUserMessage(event),
+  onAdminReply: (event) => pushNotificationService.notifyUserOfAdminReply(event),
 });
 
 const entryAlertMonitor = createEntryAlertMonitor({
@@ -2321,6 +2339,34 @@ app.post("/api/support/messages", verifyUser, async (req, res) => {
     res.json(result);
   } catch (error) {
     sendSupportRouteError(res, "Support message send failed", error, "Could not send your message. Please try again.");
+  }
+});
+
+app.post("/api/push/subscriptions", verifyUser, async (req, res) => {
+  try {
+    const result = await pushNotificationService.registerSubscription({
+      userId: req.userProfile?.uid,
+      role: req.userProfile?.role,
+      token: req.body?.token,
+      deviceLabel: req.body?.deviceLabel,
+    });
+    res.set("Cache-Control", "private, no-store");
+    res.json(result);
+  } catch (error) {
+    sendPushRouteError(res, "Push subscription save failed", error, "Could not enable phone notifications. Please try again.");
+  }
+});
+
+app.delete("/api/push/subscriptions", verifyUser, async (req, res) => {
+  try {
+    const result = await pushNotificationService.removeSubscription({
+      userId: req.userProfile?.uid,
+      token: req.body?.token,
+    });
+    res.set("Cache-Control", "private, no-store");
+    res.json(result);
+  } catch (error) {
+    sendPushRouteError(res, "Push subscription removal failed", error, "Could not update phone notifications. Please try again.");
   }
 });
 

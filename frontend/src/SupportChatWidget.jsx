@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, MessageCircle, Send, X } from "lucide-react";
+import { BellRing, Loader2, MessageCircle, Send, X } from "lucide-react";
 import { authenticatedJson } from "./apiClient.js";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import SupportPushBridge, { useSupportPushOptIn } from "./SupportPushBridge.jsx";
 
 const SUPPORT_MAX_MESSAGE_LENGTH = 2000;
 const EMPTY_STATE_MESSAGE = "Hi! Have a question about chart scanning, MTN MoMo, or Binance payments? Send us a message.";
@@ -26,6 +27,7 @@ export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const messagesEndRef = useRef(null);
+  const pushOptIn = useSupportPushOptIn(fbUser, apiUrl);
 
   const openChat = () => {
     setError("");
@@ -144,28 +146,52 @@ export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
   };
 
   return (
-    <div className={`support-widget ${raised ? "is-raised" : ""} ${open ? "is-open" : ""}`}>
-      {open && (
-        <section className="support-panel" role="dialog" aria-label="SMART-KORAFX Assistant">
-          <header className="support-header">
-            <span className="support-header-icon" aria-hidden="true">
-              <MessageCircle className="icon" />
-            </span>
-            <div className="support-header-copy">
-              <strong>SMART-KORAFX Assistant</strong>
-              <span>Message the admin team</span>
-            </div>
-            <button
-              type="button"
-              className="support-close"
-              onClick={() => setOpen(false)}
-              aria-label="Close support chat"
-            >
-              <X className="icon" />
-            </button>
-          </header>
+    <>
+      <div className={`support-widget ${raised ? "is-raised" : ""} ${open ? "is-open" : ""}`}>
+        {open && (
+          <section className="support-panel" role="dialog" aria-label="SMART-KORAFX Assistant">
+            <header className="support-header">
+              <span className="support-header-icon" aria-hidden="true">
+                <MessageCircle className="icon" />
+              </span>
+              <div className="support-header-copy">
+                <strong>SMART-KORAFX Assistant</strong>
+                <span>Message the admin team</span>
+              </div>
+              <button
+                type="button"
+                className="support-close"
+                onClick={() => setOpen(false)}
+                aria-label="Close support chat"
+              >
+                <X className="icon" />
+              </button>
+            </header>
 
-          <div className="support-messages" aria-live="polite">
+            {pushOptIn.shouldShow && (
+              <div className="support-push-bar">
+                <button
+                  type="button"
+                  className="support-push-enable"
+                  onClick={pushOptIn.enable}
+                  disabled={pushOptIn.busy}
+                >
+                  {pushOptIn.busy ? <Loader2 className="icon spin" /> : <BellRing className="icon" />}
+                  <span>
+                    {pushOptIn.busy
+                      ? "Enabling phone alerts..."
+                      : pushOptIn.permissionDenied
+                        ? "Allow alerts in browser settings"
+                        : "Enable phone alerts"}
+                  </span>
+                </button>
+                {pushOptIn.error && (
+                  <p className="support-push-hint" role="alert">{pushOptIn.error}</p>
+                )}
+              </div>
+            )}
+
+            <div className="support-messages" aria-live="polite">
             {loading && messages.length === 0 ? (
               <div className="support-loading" role="status">
                 <Loader2 className="icon spin" /> Loading messages...
@@ -219,21 +245,23 @@ export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
         </section>
       )}
 
-      <button
-        type="button"
-        className="support-launcher"
-        onClick={() => (open ? setOpen(false) : openChat())}
-        aria-label={open ? "Close support chat" : "Support / Message Admin"}
-        aria-expanded={open}
-      >
-        {open ? <X className="icon" /> : <MessageCircle className="icon" />}
-        <span>{open ? "Close support" : "Support / Message Admin"}</span>
-        {!open && unreadCount > 0 && (
-          <span className="support-unread-badge" aria-label={`${unreadCount} unread support messages`}>
-            {unreadCount > 99 ? "99+" : unreadCount}
-          </span>
-        )}
-      </button>
-    </div>
+        <button
+          type="button"
+          className="support-launcher"
+          onClick={() => (open ? setOpen(false) : openChat())}
+          aria-label={open ? "Close support chat" : "Support / Message Admin"}
+          aria-expanded={open}
+        >
+          {open ? <X className="icon" /> : <MessageCircle className="icon" />}
+          <span>{open ? "Close support" : "Support / Message Admin"}</span>
+          {!open && unreadCount > 0 && (
+            <span className="support-unread-badge" aria-label={`${unreadCount} unread support messages`}>
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </span>
+          )}
+        </button>
+      </div>
+      <SupportPushBridge fbUser={fbUser} apiUrl={apiUrl} onOpenSupport={openChat} />
+    </>
   );
 }

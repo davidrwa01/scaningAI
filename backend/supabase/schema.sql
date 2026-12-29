@@ -362,6 +362,16 @@ create table if not exists public.support_messages (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id text not null,
+  role text not null default 'user',
+  fcm_token text not null unique,
+  device_label text,
+  updated_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
 -- Fallback table for any unexpected or legacy collection path.
 create table if not exists public.legacy_documents (
   collection_path text not null,
@@ -411,6 +421,10 @@ create index if not exists idx_support_conversations_last_message_at
   on public.support_conversations (last_message_at desc);
 create index if not exists idx_support_messages_conversation_created_at
   on public.support_messages (conversation_id, created_at asc);
+create index if not exists idx_push_subs_user_id
+  on public.push_subscriptions (user_id);
+create index if not exists idx_push_subs_role
+  on public.push_subscriptions (role);
 
 create index if not exists idx_email_logs_campaign_id on public.email_logs (campaign_id);
 create index if not exists idx_email_logs_created_at on public.email_logs (created_at desc);
@@ -816,6 +830,7 @@ alter table public.email_logs enable row level security;
 alter table public.email_notification_states enable row level security;
 alter table public.support_conversations enable row level security;
 alter table public.support_messages enable row level security;
+alter table public.push_subscriptions enable row level security;
 alter table public.legacy_documents enable row level security;
 
 revoke all on function public.increment_user_scan_count(text, text) from public, anon, authenticated;

@@ -18,6 +18,7 @@ import WaitingApprovalPage from "./WaitingApprovalPage.jsx";
 import WhatsAppGate from "./WhatsAppGate.jsx";
 import KodaAssistant from "./KodaAssistant.jsx";
 import SupportChatWidget from "./SupportChatWidget.jsx";
+import InstallAppBanner from "./InstallAppBanner.jsx";
 import LandingPage from "./LandingPage.jsx";
 import usePageSeo from "./usePageSeo.js";
 import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
@@ -1039,75 +1040,88 @@ export default function App() {
             setAuthError("");
           }}
         />
+        <InstallAppBanner />
       </>
     );
   }
 
   if (!profile) {
     return (
-      <div className="auth-screen">
-        <section className="auth-panel profile-sync-panel">
-          <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
-          <h1>Connect to your account</h1>
-          <p className="muted auth-subtitle">Your sign-in succeeded, but the workspace profile is not available yet.</p>
-          {authError && <div className="inline-error">{authError}</div>}
-          <div className="auth-retry">
-            <button className="button button-primary button-full" onClick={() => syncProfile(fbUser, { force: true })}>
-              Retry connection
-            </button>
-            <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
-              Sign out
-            </button>
-          </div>
-          <ThemeButton theme={theme} toggleTheme={toggleTheme} />
-        </section>
-      </div>
+      <>
+        <div className="auth-screen">
+          <section className="auth-panel profile-sync-panel">
+            <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
+            <h1>Connect to your account</h1>
+            <p className="muted auth-subtitle">Your sign-in succeeded, but the workspace profile is not available yet.</p>
+            {authError && <div className="inline-error">{authError}</div>}
+            <div className="auth-retry">
+              <button className="button button-primary button-full" onClick={() => syncProfile(fbUser, { force: true })}>
+                Retry connection
+              </button>
+              <button className="button button-secondary button-full" onClick={() => signOut(auth)}>
+                Sign out
+              </button>
+            </div>
+            <ThemeButton theme={theme} toggleTheme={toggleTheme} />
+          </section>
+        </div>
+        <InstallAppBanner />
+      </>
     );
   }
 
   if (!String(profile.whatsappNumber || "").trim()) {
     return (
-      <WhatsAppGate
-        fbUser={fbUser}
-        apiUrl={API_URL}
-        profile={profile}
-        onSaved={handleWhatsappSaved}
-      />
+      <>
+        <WhatsAppGate
+          fbUser={fbUser}
+          apiUrl={API_URL}
+          profile={profile}
+          onSaved={handleWhatsappSaved}
+        />
+        <InstallAppBanner />
+      </>
     );
   }
 
   if (!canAccessWorkspace) {
     return (
-      <WaitingApprovalPage
-        fbUser={fbUser}
-        profile={profile}
-        apiUrl={API_URL}
-        theme={theme}
-        toggleTheme={toggleTheme}
-        initialPlanId={selectedPlanId}
-        profileSyncWarning={profileSyncWarning}
-        profileSyncing={profileSyncing}
-        onProfileRefresh={(force) => syncProfile(fbUser, { force: force === true })}
-        onSignOut={() => signOut(auth)}
-      />
-    );
-  }
-
-  if (activeTab === "admin" && profile.role === "admin") {
-    return (
-      <Suspense fallback={<div className="screen-center" role="status" aria-label="Loading admin dashboard">
-        <Loader2 className="icon spin loading-icon" />
-      </div>}>
-        <AdminDashboard
+      <>
+        <WaitingApprovalPage
           fbUser={fbUser}
           profile={profile}
           apiUrl={API_URL}
           theme={theme}
           toggleTheme={toggleTheme}
-          onExit={() => navigateTo("dashboard")}
+          initialPlanId={selectedPlanId}
+          profileSyncWarning={profileSyncWarning}
+          profileSyncing={profileSyncing}
+          onProfileRefresh={(force) => syncProfile(fbUser, { force: force === true })}
           onSignOut={() => signOut(auth)}
         />
-      </Suspense>
+        <InstallAppBanner raised />
+      </>
+    );
+  }
+
+  if (activeTab === "admin" && profile.role === "admin") {
+    return (
+      <>
+        <Suspense fallback={<div className="screen-center" role="status" aria-label="Loading admin dashboard">
+          <Loader2 className="icon spin loading-icon" />
+        </div>}>
+          <AdminDashboard
+            fbUser={fbUser}
+            profile={profile}
+            apiUrl={API_URL}
+            theme={theme}
+            toggleTheme={toggleTheme}
+            onExit={() => navigateTo("dashboard")}
+            onSignOut={() => signOut(auth)}
+          />
+        </Suspense>
+        <InstallAppBanner />
+      </>
     );
   }
 
@@ -1500,6 +1514,7 @@ export default function App() {
       </footer>
       <KodaAssistant fbUser={fbUser} apiUrl={API_URL} />
       <SupportChatWidget fbUser={fbUser} apiUrl={API_URL} raised />
+      <InstallAppBanner raised />
       {trialPaywallOpen && !hasActiveAccess && (
         <TrialPaywallPrompt
           onDismiss={() => setTrialPaywallOpen(false)}

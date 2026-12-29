@@ -361,3 +361,58 @@ test("support service validates admin input and maps missing conversations and s
       && /schema\.sql/i.test(error.message)
   );
 });
+
+test("support service triggers push hooks without failing saves when notification callbacks fail", async () => {
+  const userEvents = [];
+  const adminEvents = [];
+  const logs = [];
+  let failHooks = false;
+  const fake = createFakeSupabase();
+  const service = createSupportService({
+    getClient: () => fake,
+    now: () => new Date("2026-01-01T10:00:00.000Z"),
+    idGenerator: sequentialIds(),
+    onUserMessage: (event) => {
+      userEvents.push(event);
+      if (failHooks) throw new Error("push service down");
+    },
+    onAdminReply: async (event) => {
+      adminEvents.push(event);
+      if (failHooks) throw new Error("push service down asynchronously");
+    },
+    logger: { error: (...args) => logs.push(args) },
+  });
+  const user = {
+    uid: "user-1",
+    email: "trader@example.com",
+    displayName: "Trader One",
+    role: "user",
+  };
+  const admin = { uid: "admin-1", role: "admin" };
+
+  const sent = await service.sendUserMessage(user, "Need payment help");
+  assert.equal(sent.ok, true);
+  assert.equal(userEvents.length, 1);
+  assert.equal(userEvents[0].conversation.id, sent.conversation.id);
+  assert.equal(userEvents[0].message.body, "Need payment help");
+  assert.equal(userEvents[0].userProfile.uid, "user-1");
+
+  const reply = await service.replyAsAdmin(admin, sent.conversation.id, "Checking now");
+  assert.equal(reply.ok, true);
+  assert.equal(adminEvents.length, 1);
+  assert.equal(adminEvents[0].conversation.id, sent.conversation.id);
+  assert.equal(adminEvents[0].conversation.userId, "user-1");
+  assert.equal(adminEvents[0].message.body, "Checking now");
+
+  failHooks = true;
+  const secondSend = await service.sendUserMessage(user, "Any update?");
+  assert.equal(secondSend.ok, true);
+  assert.equal(secondSend.message.body, "Any update?");
+  const secondReply = await service.replyAsAdmin(admin, sent.conversation.id, "Almost done");
+  assert.equal(secondReply.ok, true);
+  assert.equal(secondReply.message.body, "Almost done");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(userEvents.length, 2);
+  assert.equal(adminEvents.length, 2);
+  assert.ok(logs.length >= 2);
+});

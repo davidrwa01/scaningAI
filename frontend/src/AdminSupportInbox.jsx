@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, MessageCircle, RefreshCw, Search, Send } from "lucide-react";
+import { AlertTriangle, BellRing, Loader2, MessageCircle, RefreshCw, Search, Send } from "lucide-react";
 import { authenticatedJson } from "./apiClient.js";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import { useSupportPushOptIn } from "./SupportPushBridge.jsx";
 
 const SUPPORT_MAX_MESSAGE_LENGTH = 2000;
 const QUICK_REPLIES = [
@@ -54,6 +55,7 @@ export default function AdminSupportInbox({ fbUser, apiUrl, onUnreadChange }) {
   const conversationsRef = useRef([]);
   const messagesEndRef = useRef(null);
   const replyInputRef = useRef(null);
+  const pushOptIn = useSupportPushOptIn(fbUser, apiUrl);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -252,6 +254,22 @@ export default function AdminSupportInbox({ fbUser, apiUrl, onUnreadChange }) {
             </div>
             <div className="adm-support-head-actions">
               <span className="adm-support-unread-total">{totalUnread} unread</span>
+              {pushOptIn.shouldShow && (
+                <button
+                  type="button"
+                  className="adm-icon-btn adm-support-push-btn"
+                  onClick={pushOptIn.enable}
+                  disabled={pushOptIn.busy}
+                  aria-label={pushOptIn.permissionDenied ? "Phone alerts blocked in browser settings" : "Enable phone alerts"}
+                  title={pushOptIn.error || (
+                    pushOptIn.permissionDenied
+                      ? "Phone alerts are blocked in browser settings"
+                      : "Enable phone alerts for new support messages"
+                  )}
+                >
+                  {pushOptIn.busy ? <Loader2 className="spin" /> : <BellRing />}
+                </button>
+              )}
               <button
                 type="button"
                 className="adm-icon-btn"

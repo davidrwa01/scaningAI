@@ -48,6 +48,7 @@ import AdminPayments, { PaymentRecipientSettings } from "./AdminPayments.jsx";
 import AdminPerformanceMetrics from "./AdminPerformanceMetrics.jsx";
 import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
 import AdminSupportInbox from "./AdminSupportInbox.jsx";
+import SupportPushBridge from "./SupportPushBridge.jsx";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import { authenticatedJson, invalidateApiCache } from "./apiClient.js";
 import "./admin.css";
@@ -2933,6 +2934,12 @@ export default function AdminDashboard({
           </section>
         </div>
       )}
+
+      <SupportPushBridge
+        fbUser={fbUser}
+        apiUrl={apiUrl}
+        onOpenSupport={() => openView("messages")}
+      />
     </div>
   );
 }
