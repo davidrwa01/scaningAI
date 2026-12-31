@@ -8,6 +8,7 @@ import {
   Instagram,
   Layers3,
   Moon,
+  Send,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -22,6 +23,7 @@ import {
 } from "./marketingContent.js";
 import { logFrontendError } from "./errorHandling.js";
 import { getJson } from "./apiClient.js";
+import { TELEGRAM_CHANNEL_URL } from "./config.js";
 import "./LandingPage.css";
 
 const MARKETS = ["Forex", "Gold", "Crypto", "Synthetic indices"];
@@ -362,6 +364,7 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
               <a href="https://www.facebook.com/profile.php?id=61596746326165" target="_blank" rel="noreferrer" aria-label="SMART-KORAFX on Facebook"><Facebook /></a>
               <a href="https://www.tiktok.com/@smart_korafx" target="_blank" rel="noreferrer" aria-label="SMART-KORAFX on TikTok"><Music2 /></a>
               <a href="https://www.youtube.com/@smart-korafx" target="_blank" rel="noreferrer" aria-label="SMART-KORAFX on YouTube"><Youtube /></a>
+              <a href={TELEGRAM_CHANNEL_URL} target="_blank" rel="noopener noreferrer" aria-label="Join SMARTKORA on Telegram"><Send /></a>
               <a href="https://wa.me/250799387258" target="_blank" rel="noreferrer" aria-label="Contact SMART-KORAFX on WhatsApp"><WhatsappIcon /></a>
             </nav>
           </div>

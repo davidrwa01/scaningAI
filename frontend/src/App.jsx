@@ -22,6 +22,7 @@ import InstallAppBanner from "./InstallAppBanner.jsx";
 import LandingPage from "./LandingPage.jsx";
 import usePageSeo from "./usePageSeo.js";
 import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
+import { TELEGRAM_CHANNEL_URL } from "./config.js";
 import { formatOutcomeLabel, getOutcomeTone, hasTrackableOutcome, isOutcomeFinal } from "./outcome.js";
 import { formatScanSymbol } from "./symbol.js";
 import {
@@ -41,6 +42,7 @@ import {
   Moon,
   RefreshCw,
   ScanLine,
+  Send,
   Sparkles,
   Sun,
   Upload,
@@ -1174,6 +1176,12 @@ export default function App() {
             <button className={`sidebar-link ${activeTab === "admin" ? "active" : ""}`}
               onClick={() => navigateTo("admin")}><Users className="icon" /> Admin tools</button>
           )}
+          <p className="sidebar-label">Community</p>
+          <a className="sidebar-link sidebar-telegram-link" href={TELEGRAM_CHANNEL_URL}
+            target="_blank" rel="noopener noreferrer">
+            <Send className="icon" aria-hidden="true" /> Telegram
+            <ArrowRight className="icon sidebar-telegram-arrow" aria-hidden="true" />
+          </a>
           <div className="sidebar-bottom">
             <button className="sidebar-link sidebar-signout" onClick={() => {
               setSidebarOpen(false);
@@ -1372,6 +1380,7 @@ export default function App() {
                         : null
                     }
                   />
+                  {liveMarket?.analysis && <TelegramScanLink />}
                   {showTrialUpgradeCard && (
                     <TrialUpgradeCard onUpgrade={() => navigateTo("billing")} />
                   )}
@@ -1379,6 +1388,7 @@ export default function App() {
               ) : (
                 <div className="live-analysis-column">
                   <AnalysisPanel result={result} />
+                  {result && <TelegramScanLink />}
                   {showTrialUpgradeCard && (
                     <TrialUpgradeCard onUpgrade={() => navigateTo("billing")} />
                   )}
@@ -1507,6 +1517,9 @@ export default function App() {
           <a className="social-icon" href="https://www.facebook.com/profile.php?id=61596746326165" target="_blank" rel="noreferrer" title="Facebook" aria-label="SMART-KORAFX on Facebook"><Facebook /></a>
           <a className="social-icon" href="https://www.tiktok.com/@smart_korafx" target="_blank" rel="noreferrer" title="TikTok" aria-label="SMART-KORAFX on TikTok"><Music2 /></a>
           <a className="social-icon" href="https://www.youtube.com/@smart-korafx" target="_blank" rel="noreferrer" title="YouTube" aria-label="SMART-KORAFX on YouTube"><Youtube /></a>
+          <a className="social-icon telegram-social" href={TELEGRAM_CHANNEL_URL} target="_blank" rel="noopener noreferrer" title="Telegram" aria-label="Join SMARTKORA on Telegram">
+            <Send />
+          </a>
           <a className="social-icon whatsapp-social" href="https://wa.me/250799387258" target="_blank" rel="noreferrer" title="WhatsApp" aria-label="Contact SMART-KORAFX on WhatsApp">
             <WhatsAppLogo />
           </a>
@@ -1744,6 +1757,7 @@ function TrialUpgradeCard({ onUpgrade }) {
       <button type="button" className="button button-primary button-full" onClick={onUpgrade}>
         Upgrade subscription <ArrowRight className="icon" />
       </button>
+      <TelegramInlineLink />
     </section>
   );
 }
@@ -1797,8 +1811,37 @@ function TrialPaywallPrompt({ onUpgrade, onDismiss }) {
         >
           Upgrade subscription <ArrowRight className="icon" />
         </button>
+        <TelegramInlineLink />
       </section>
     </div>
+  );
+}
+
+function TelegramScanLink() {
+  return (
+    <a
+      className="telegram-result-link"
+      href={TELEGRAM_CHANNEL_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      <Send className="icon" aria-hidden="true" />
+      <span>See daily live setups on Telegram →</span>
+    </a>
+  );
+}
+
+function TelegramInlineLink() {
+  return (
+    <a
+      className="telegram-inline-link"
+      href={TELEGRAM_CHANNEL_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      <Send className="icon" aria-hidden="true" />
+      <span>See daily live setups on Telegram →</span>
+    </a>
   );
 }
 

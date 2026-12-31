@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BellRing, Loader2, MessageCircle, Send, X } from "lucide-react";
 import { authenticatedJson } from "./apiClient.js";
+import { TELEGRAM_CHANNEL_URL } from "./config.js";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import SupportPushBridge, { useSupportPushOptIn } from "./SupportPushBridge.jsx";
 
@@ -167,6 +168,22 @@ export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
                 <X className="icon" />
               </button>
             </header>
+
+            <a
+              className="support-telegram-link"
+              href={TELEGRAM_CHANNEL_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span className="support-telegram-icon" aria-hidden="true">
+                <Send className="icon" />
+              </span>
+              <span className="support-telegram-copy">
+                <strong>Join the SMARTKORA community</strong>
+                <span>Announcements &amp; trade recaps on Telegram</span>
+              </span>
+              <span className="support-telegram-cta">Join →</span>
+            </a>
 
             {pushOptIn.shouldShow && (
               <div className="support-push-bar">

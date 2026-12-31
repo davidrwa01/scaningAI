@@ -6,9 +6,11 @@ import {
   Clock3,
   CreditCard,
   ScanLine,
+  Send,
   Shield,
   Sparkles,
 } from "lucide-react";
+import { TELEGRAM_CHANNEL_URL } from "./config.js";
 import { formatOutcomeLabel, hasTrackableOutcome } from "./outcome.js";
 import { formatScanSymbol } from "./symbol.js";
 
@@ -150,6 +152,25 @@ export default function UserDashboard({
           mobileHidden
         />
       </div>
+
+      <section className="telegram-card panel" aria-label="SMARTKORA Telegram community">
+        <span className="telegram-card-icon" aria-hidden="true">
+          <Send />
+        </span>
+        <div className="telegram-card-copy">
+          <p className="telegram-card-kicker">SMARTKORA COMMUNITY</p>
+          <h2>Join SMARTKORA on Telegram</h2>
+          <p>Daily Gold/Forex chart recaps, market updates &amp; platform tips.</p>
+        </div>
+        <a
+          className="button button-primary telegram-card-action"
+          href={TELEGRAM_CHANNEL_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <Send className="icon" aria-hidden="true" /> Join Channel
+        </a>
+      </section>
 
       <div className="dashboard-content-grid">
         <section className="panel dashboard-activity-panel">
