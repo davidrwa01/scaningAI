@@ -13,6 +13,7 @@ import {
   CreditCard,
   DollarSign,
   Gauge,
+  Globe,
   LayoutDashboard,
   ListChecks,
   Loader2,
@@ -46,6 +47,7 @@ import {
 } from "lucide-react";
 import AdminPayments, { PaymentRecipientSettings } from "./AdminPayments.jsx";
 import AdminPerformanceMetrics from "./AdminPerformanceMetrics.jsx";
+import AdminSiteSettings from "./AdminSiteSettings.jsx";
 import AdminSubscriptionSettings from "./AdminSubscriptionSettings.jsx";
 import AdminSupportInbox from "./AdminSupportInbox.jsx";
 import SupportPushBridge from "./SupportPushBridge.jsx";
@@ -99,6 +101,7 @@ const ADMIN_NAV_GROUPS = [
   {
     label: "Administration",
     items: [
+      { id: "site-settings", view: "site-settings", label: "Site Settings", icon: Globe },
       { id: "tools", view: "tools", label: "Admin Tools", icon: SlidersHorizontal },
       { id: "settings", view: "settings", label: "Platform Settings", icon: Settings },
     ],
@@ -170,6 +173,11 @@ const ADMIN_VIEW_META = {
     group: "Communication",
     title: "Messages",
     description: "Reply directly to registered users in real time from the support inbox.",
+  },
+  "site-settings": {
+    group: "Administration",
+    title: "Site Settings",
+    description: "Central content, branding, links, and public copy for every page.",
   },
   tools: {
     group: "Administration",
@@ -1168,6 +1176,14 @@ export default function AdminDashboard({
             apiUrl={apiUrl}
             onUnreadChange={setSupportUnreadTotal}
           />
+        </div>
+      );
+    }
+
+    if (activeView === "site-settings") {
+      return (
+        <div className="adm-view">
+          <AdminSiteSettings fbUser={fbUser} apiUrl={apiUrl} />
         </div>
       );
     }
@@ -2413,6 +2429,14 @@ export default function AdminDashboard({
           action: "Open plans",
         },
         {
+          view: "site-settings",
+          icon: <Globe />,
+          title: "Site settings",
+          description: "Edit branding, social links, landing page content, scanner messages, and footer copy.",
+          meta: "Public copy & live content",
+          action: "Open site settings",
+        },
+        {
           view: "emails",
           icon: <Mail />,
           title: "Email management",
@@ -2516,6 +2540,11 @@ export default function AdminDashboard({
               description="Live configuration that controls checkout, payment instructions, and published performance."
             />
             <div className="adm-settings-links">
+              <button type="button" onClick={() => openView("site-settings")}>
+                <span className="adm-quick-icon"><Globe /></span>
+                <span><strong>Site content & branding</strong><small>Landing copy, links, scanner messages, and footer</small></span>
+                <ArrowRight />
+              </button>
               <button type="button" onClick={() => openView("recipients")}>
                 <span className="adm-quick-icon"><Wallet /></span>
                 <span><strong>Payment recipients</strong><small>Binance Pay email, Pay ID, and wallet networks</small></span>

@@ -10,7 +10,7 @@ import {
   Shield,
   Sparkles,
 } from "lucide-react";
-import { TELEGRAM_CHANNEL_URL } from "./config.js";
+import { useSiteSettings } from "./SiteSettingsProvider.jsx";
 import { formatOutcomeLabel, hasTrackableOutcome } from "./outcome.js";
 import { formatScanSymbol } from "./symbol.js";
 
@@ -49,6 +49,8 @@ export default function UserDashboard({
   onOpenHistory,
   onOpenBilling,
 }) {
+  const settings = useSiteSettings();
+  const { brand, links, dashboard } = settings;
   const days = Array.isArray(activity?.days) ? activity.days : [];
   const todayCount = Number(activity?.today) || 0;
   const recentSevenDays = Number(activity?.recentSevenDays) || 0;
@@ -91,9 +93,9 @@ export default function UserDashboard({
       <header className="dashboard-hero">
         <div className="dashboard-hero-copy">
           <div className="dashboard-hero-topline">
-            <p className="eyebrow">TRADER WORKSPACE</p>
+            <p className="eyebrow">{dashboard.eyebrow}</p>
           </div>
-          <h1>Welcome back, {displayName}</h1>
+          <h1>{dashboard.welcomePrefix}, {displayName}</h1>
           <div className="dashboard-hero-actions">
             {showTrialUsed ? (
               <>
@@ -153,24 +155,26 @@ export default function UserDashboard({
         />
       </div>
 
-      <section className="telegram-card panel" aria-label="SMARTKORA Telegram community">
-        <span className="telegram-card-icon" aria-hidden="true">
-          <Send />
-        </span>
-        <div className="telegram-card-copy">
-          <p className="telegram-card-kicker">SMARTKORA COMMUNITY</p>
-          <h2>Join SMARTKORA on Telegram</h2>
-          <p>Daily Gold/Forex chart recaps, market updates &amp; platform tips.</p>
-        </div>
-        <a
-          className="button button-primary telegram-card-action"
-          href={TELEGRAM_CHANNEL_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Send className="icon" aria-hidden="true" /> Join Channel
-        </a>
-      </section>
+      {links.telegram && (
+        <section className="telegram-card panel" aria-label={`${brand.communityName} Telegram community`}>
+          <span className="telegram-card-icon" aria-hidden="true">
+            <Send />
+          </span>
+          <div className="telegram-card-copy">
+            <p className="telegram-card-kicker">{dashboard.telegramKicker}</p>
+            <h2>{dashboard.telegramTitle}</h2>
+            <p>{dashboard.telegramDescription}</p>
+          </div>
+          <a
+            className="button button-primary telegram-card-action"
+            href={links.telegram}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Send className="icon" aria-hidden="true" /> {dashboard.telegramButtonLabel}
+          </a>
+        </section>
+      )}
 
       <div className="dashboard-content-grid">
         <section className="panel dashboard-activity-panel">

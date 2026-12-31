@@ -1,6 +1,7 @@
 import { LogOut, Moon, Sun } from "lucide-react";
 import Billing from "./Billing.jsx";
 import SupportChatWidget from "./SupportChatWidget.jsx";
+import { useSiteSettings } from "./SiteSettingsProvider.jsx";
 
 export default function WaitingApprovalPage({
   fbUser,
@@ -14,12 +15,13 @@ export default function WaitingApprovalPage({
   onProfileRefresh,
   onSignOut,
 }) {
+  const { brand } = useSiteSettings();
   return (
     <div className="waiting-page">
       <header className="waiting-header">
         <span className="waiting-brand">
           <img src="/logo.png" alt="" />
-          SMART-KORAFX
+          {brand.name}
         </span>
         <div className="waiting-header-actions">
           <button

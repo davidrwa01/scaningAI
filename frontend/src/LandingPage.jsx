@@ -17,16 +17,13 @@ import {
   Music2,
 } from "lucide-react";
 import {
-  LANDING_FAQS,
   SAMPLE_SCAN_PREVIEW,
   SUBSCRIPTION_PLANS,
 } from "./marketingContent.js";
 import { logFrontendError } from "./errorHandling.js";
 import { getJson } from "./apiClient.js";
-import { TELEGRAM_CHANNEL_URL } from "./config.js";
+import { useSiteSettings } from "./SiteSettingsProvider.jsx";
 import "./LandingPage.css";
-
-const MARKETS = ["Forex", "Gold", "Crypto", "Synthetic indices"];
 
 function formatPrice(value) {
   return `$${value.toFixed(2)}`;
@@ -45,6 +42,8 @@ function WhatsappIcon() {
 }
 
 export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) {
+  const settings = useSiteSettings();
+  const { brand, links, landing, footer } = settings;
   const [plans, setPlans] = useState(SUBSCRIPTION_PLANS);
   const [planLoadStatus, setPlanLoadStatus] = useState("loading");
   const [performanceMetrics, setPerformanceMetrics] = useState({
@@ -138,9 +137,9 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
   return (
     <div className="marketing-site">
       <header className="marketing-header">
-        <a className="marketing-brand" href="#home" aria-label="SMART-KORAFX home">
-          <img src="/logo.png" alt="SMART-KORAFX logo" />
-          <span>SMART-KORAFX</span>
+        <a className="marketing-brand" href="#home" aria-label={`${brand.name} home`}>
+          <img src="/logo.png" alt={`${brand.name} logo`} />
+          <span>{brand.name}</span>
         </a>
         <nav className="marketing-nav" aria-label="Main navigation">
           <a href="#how-it-works">How It Works</a>
@@ -170,14 +169,11 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
       <main id="home">
         <section className="marketing-hero section-wrap">
           <div className="marketing-hero-copy">
-            <p className="marketing-eyebrow"><span /> AI-ASSISTED CHART INTELLIGENCE</p>
-            <h1>AI Forex chart analysis.<br /><span>See the structure.</span></h1>
-            <p className="marketing-hero-lede">
-              Turn a Forex, Gold, Crypto, or Synthetic Index chart into a structured
-              market breakdown with bias, entry zone, stop loss, and profit targets.
-            </p>
+            <p className="marketing-eyebrow"><span /> {landing.eyebrow}</p>
+            <h1>{landing.heroTitle}<br /><span>{landing.heroTitleAccent}</span></h1>
+            <p className="marketing-hero-lede">{landing.heroLede}</p>
             <div className="marketing-market-list" aria-label="Supported markets">
-              {MARKETS.map((market) => <span key={market}>{market}</span>)}
+              {landing.markets.map((market) => <span key={market}>{market}</span>)}
             </div>
             <div className="marketing-hero-actions">
               <button
@@ -189,13 +185,13 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
                   preferredPlan?.name || "1-Month Standard Plan"
                 )}
               >
-                Create account &amp; choose plan <ArrowRight className="icon" />
+                {landing.primaryCta} <ArrowRight className="icon" />
               </button>
               <a className="marketing-sample-link" href="#sample-scan">
-                See sample scan <span aria-hidden="true">↓</span>
+                {landing.sampleLink} <span aria-hidden="true">↓</span>
               </a>
             </div>
-            <p className="marketing-hero-note">Start with a chart image. Review every level before making your own decision.</p>
+            <p className="marketing-hero-note">{landing.heroNote}</p>
           </div>
           <SampleScanPreview />
         </section>
@@ -204,9 +200,9 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
           <div className="section-wrap">
             <div className="marketing-section-heading">
               <div>
-                <p className="marketing-eyebrow">TRANSPARENT PERFORMANCE</p>
-                <h2>Show the process, not promises.</h2>
-                <p>Performance figures are only meaningful with a defined method and a disclosed sample.</p>
+                <p className="marketing-eyebrow">{landing.performanceEyebrow}</p>
+                <h2>{landing.performanceTitle}</h2>
+                <p>{landing.performanceDescription}</p>
               </div>
               <span className="marketing-section-index">01 / PERFORMANCE</span>
             </div>
@@ -254,13 +250,8 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
             <aside className="marketing-risk-notice" aria-label="Trading risk disclosure">
               <ShieldCheck />
               <div>
-                <strong>Risk &amp; performance disclosure</strong>
-                <p>
-                  Any future win-rate figures will be historical tracked or backtested results
-                  with a stated sample size and method. Past performance does not guarantee
-                  future results. AI output is for educational decision-support only and is not
-                  financial or investment advice. Forex trading carries substantial risk.
-                </p>
+                <strong>{landing.riskTitle}</strong>
+                <p>{landing.riskDisclosure}</p>
               </div>
             </aside>
           </div>
@@ -270,8 +261,8 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
           <div className="section-wrap">
             <div className="marketing-section-heading">
               <div>
-                <p className="marketing-eyebrow">A SIMPLE WORKFLOW</p>
-                <h2>From chart image to structured review.</h2>
+                <p className="marketing-eyebrow">{landing.workflowEyebrow}</p>
+                <h2>{landing.workflowTitle}</h2>
               </div>
               <span className="marketing-section-index">02 / HOW IT WORKS</span>
             </div>
@@ -293,9 +284,9 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
           <div className="section-wrap">
             <div className="marketing-section-heading">
               <div>
-                <p className="marketing-eyebrow">CLEAR, FIXED PRICING</p>
-                <h2>Choose the access period that fits.</h2>
-                <p>Every plan includes chart scanning and scan history while your subscription is active.</p>
+                <p className="marketing-eyebrow">{landing.pricingEyebrow}</p>
+                <h2>{landing.pricingTitle}</h2>
+                <p>{landing.pricingDescription}</p>
               </div>
               <span className="marketing-section-index">03 / PLANS</span>
             </div>
@@ -320,7 +311,7 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
             </div>
             <p className="marketing-payment-note">
               <span className="marketing-payment-mark"><Check /></span>
-              Payment options appear at checkout. Access activates after an administrator verifies your payment.
+              {landing.pricingNote}
             </p>
             {planLoadStatus === "unavailable" && (
               <p className="marketing-plan-status" role="status">
@@ -334,13 +325,13 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
           <div className="section-wrap marketing-faq-wrap">
             <div className="marketing-section-heading">
               <div>
-                <p className="marketing-eyebrow">GOOD TO KNOW</p>
-                <h2>Frequently asked questions.</h2>
+                <p className="marketing-eyebrow">{landing.faqEyebrow}</p>
+                <h2>{landing.faqTitle}</h2>
               </div>
               <span className="marketing-section-index">04 / FAQ</span>
             </div>
             <div className="marketing-faq-list">
-              {LANDING_FAQS.map((item) => (
+              {landing.faqs.map((item) => (
                 <details key={item.question}>
                   <summary>{item.question}<span aria-hidden="true">+</span></summary>
                   <p>{item.answer}</p>
@@ -355,27 +346,36 @@ export default function LandingPage({ theme, toggleTheme, onAuthOpen, apiUrl }) 
         <div className="section-wrap">
           <div className="marketing-footer-top">
             <a className="marketing-brand" href="#home">
-              <img src="/logo.png" alt="SMART-KORAFX logo" />
-              <span>SMART-KORAFX</span>
+              <img src="/logo.png" alt={`${brand.name} logo`} />
+              <span>{brand.name}</span>
             </a>
-            <p>AI-assisted chart intelligence for independent traders.</p>
-            <nav className="marketing-socials" aria-label="SMART-KORAFX social links">
-              <a href="https://www.instagram.com/smartkora_fx/" target="_blank" rel="noreferrer" aria-label="SMART-KORAFX on Instagram"><Instagram /></a>
-              <a href="https://www.facebook.com/profile.php?id=61596746326165" target="_blank" rel="noreferrer" aria-label="SMART-KORAFX on Facebook"><Facebook /></a>
-              <a href="https://www.tiktok.com/@smart_korafx" target="_blank" rel="noreferrer" aria-label="SMART-KORAFX on TikTok"><Music2 /></a>
-              <a href="https://www.youtube.com/@smart-korafx" target="_blank" rel="noreferrer" aria-label="SMART-KORAFX on YouTube"><Youtube /></a>
-              <a href={TELEGRAM_CHANNEL_URL} target="_blank" rel="noopener noreferrer" aria-label="Join SMARTKORA on Telegram"><Send /></a>
-              <a href="https://wa.me/250799387258" target="_blank" rel="noreferrer" aria-label="Contact SMART-KORAFX on WhatsApp"><WhatsappIcon /></a>
+            <p>{footer.description}</p>
+            <nav className="marketing-socials" aria-label={`${brand.name} social links`}>
+              {links.instagram && (
+                <a href={links.instagram} target="_blank" rel="noreferrer" aria-label={`${brand.name} on Instagram`}><Instagram /></a>
+              )}
+              {links.facebook && (
+                <a href={links.facebook} target="_blank" rel="noreferrer" aria-label={`${brand.name} on Facebook`}><Facebook /></a>
+              )}
+              {links.tiktok && (
+                <a href={links.tiktok} target="_blank" rel="noreferrer" aria-label={`${brand.name} on TikTok`}><Music2 /></a>
+              )}
+              {links.youtube && (
+                <a href={links.youtube} target="_blank" rel="noreferrer" aria-label={`${brand.name} on YouTube`}><Youtube /></a>
+              )}
+              {links.telegram && (
+                <a href={links.telegram} target="_blank" rel="noopener noreferrer" aria-label={`Join ${brand.communityName} on Telegram`}><Send /></a>
+              )}
+              {links.whatsapp && (
+                <a href={links.whatsapp} target="_blank" rel="noreferrer" aria-label={`Contact ${brand.name} on WhatsApp`}><WhatsappIcon /></a>
+              )}
             </nav>
           </div>
           <div className="marketing-footer-disclaimer">
-            <strong>Educational purposes only.</strong> The technical analysis, price levels, and trade setups generated by
-            SMART-KORAFX are powered by artificial intelligence for informational and educational purposes only.
-            They do not constitute financial or investment advice. Foreign exchange trading carries a high level of risk;
-            always conduct your own due diligence and manage risk responsibly. Past performance does not guarantee future results.
+            <strong>{footer.disclaimerTitle}</strong> {footer.disclaimer}
           </div>
           <div className="marketing-footer-bottom">
-            <span>© {new Date().getFullYear()} SMART-KORAFX</span>
+            <span>© {new Date().getFullYear()} {footer.copyrightName}</span>
             <button type="button" onClick={() => onAuthOpen("signin")}>Sign in to your account</button>
           </div>
         </div>

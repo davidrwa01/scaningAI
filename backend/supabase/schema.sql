@@ -298,6 +298,15 @@ create table if not exists public.settings (
   data jsonb not null default '{}'::jsonb
 );
 
+-- Centralized site-wide settings. Single row keyed by id = 'global'; the config
+-- JSONB document is managed by the backend Admin Site Settings API.
+create table if not exists public.site_settings (
+  id text primary key default 'global',
+  config jsonb not null default '{}'::jsonb,
+  updated_by text,
+  updated_at timestamptz not null default now()
+);
+
 -- Collection: emailLogs
 create table if not exists public.email_logs (
   id text primary key,
@@ -826,6 +835,7 @@ alter table public.subscription_history enable row level security;
 alter table public.entry_alerts enable row level security;
 alter table public.system_config enable row level security;
 alter table public.settings enable row level security;
+alter table public.site_settings enable row level security;
 alter table public.email_logs enable row level security;
 alter table public.email_notification_states enable row level security;
 alter table public.support_conversations enable row level security;

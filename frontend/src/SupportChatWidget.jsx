@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { BellRing, Loader2, MessageCircle, Send, X } from "lucide-react";
 import { authenticatedJson } from "./apiClient.js";
-import { TELEGRAM_CHANNEL_URL } from "./config.js";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import SupportPushBridge, { useSupportPushOptIn } from "./SupportPushBridge.jsx";
+import { useSiteSettings } from "./SiteSettingsProvider.jsx";
 
 const SUPPORT_MAX_MESSAGE_LENGTH = 2000;
-const EMPTY_STATE_MESSAGE = "Hi! Have a question about chart scanning, MTN MoMo, or Binance payments? Send us a message.";
 
 function formatMessageTime(value) {
   const date = new Date(value);
@@ -20,6 +19,7 @@ function formatMessageTime(value) {
 }
 
 export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
+  const { brand, links, support } = useSiteSettings();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -150,14 +150,14 @@ export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
     <>
       <div className={`support-widget ${raised ? "is-raised" : ""} ${open ? "is-open" : ""}`}>
         {open && (
-          <section className="support-panel" role="dialog" aria-label="SMART-KORAFX Assistant">
+          <section className="support-panel" role="dialog" aria-label={support.panelTitle}>
             <header className="support-header">
               <span className="support-header-icon" aria-hidden="true">
                 <MessageCircle className="icon" />
               </span>
               <div className="support-header-copy">
-                <strong>SMART-KORAFX Assistant</strong>
-                <span>Message the admin team</span>
+                <strong>{support.panelTitle}</strong>
+                <span>{support.panelSubtitle}</span>
               </div>
               <button
                 type="button"
@@ -169,21 +169,24 @@ export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
               </button>
             </header>
 
-            <a
-              className="support-telegram-link"
-              href={TELEGRAM_CHANNEL_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <span className="support-telegram-icon" aria-hidden="true">
-                <Send className="icon" />
-              </span>
-              <span className="support-telegram-copy">
-                <strong>Join the SMARTKORA community</strong>
-                <span>Announcements &amp; trade recaps on Telegram</span>
-              </span>
-              <span className="support-telegram-cta">Join →</span>
-            </a>
+            {links.telegram && (
+              <a
+                className="support-telegram-link"
+                href={links.telegram}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${support.telegramTitle} (${brand.communityName})`}
+              >
+                <span className="support-telegram-icon" aria-hidden="true">
+                  <Send className="icon" />
+                </span>
+                <span className="support-telegram-copy">
+                  <strong>{support.telegramTitle}</strong>
+                  <span>{support.telegramDescription}</span>
+                </span>
+                <span className="support-telegram-cta">{support.telegramCta}</span>
+              </a>
+            )}
 
             {pushOptIn.shouldShow && (
               <div className="support-push-bar">
@@ -218,7 +221,7 @@ export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
                 <span className="support-empty-icon" aria-hidden="true">
                   <MessageCircle />
                 </span>
-                <p>{EMPTY_STATE_MESSAGE}</p>
+                <p>{support.emptyState}</p>
               </div>
             ) : (
               messages.map((message) => (
@@ -266,11 +269,11 @@ export default function SupportChatWidget({ fbUser, apiUrl, raised = false }) {
           type="button"
           className="support-launcher"
           onClick={() => (open ? setOpen(false) : openChat())}
-          aria-label={open ? "Close support chat" : "Support / Message Admin"}
+          aria-label={open ? "Close support chat" : support.launcherLabel}
           aria-expanded={open}
         >
           {open ? <X className="icon" /> : <MessageCircle className="icon" />}
-          <span>{open ? "Close support" : "Support / Message Admin"}</span>
+          <span>{open ? "Close support" : support.launcherLabel}</span>
           {!open && unreadCount > 0 && (
             <span className="support-unread-badge" aria-label={`${unreadCount} unread support messages`}>
               {unreadCount > 99 ? "99+" : unreadCount}

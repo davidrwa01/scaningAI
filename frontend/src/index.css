@@ -95,7 +95,7 @@ body {
   min-height: 100vh;
   overflow-x: hidden;
   margin: 0;
-  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  padding: 0;
   background: var(--app-bg);
   color: var(--text);
   font-size: 14px;
@@ -3528,4 +3528,46 @@ button, input, select, textarea { letter-spacing: inherit; }
   }
   .telegram-card-copy { flex: 1 1 180px; }
   .telegram-card-action { width: 100%; }
+}
+
+:root {
+  --app-safe-top: env(safe-area-inset-top, 0px);
+  --app-safe-right: env(safe-area-inset-right, 0px);
+  --app-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --app-safe-left: env(safe-area-inset-left, 0px);
+  --app-statusbar-bg: #FFFFFF;
+  --app-header-height: 70px;
+}
+:root[data-theme="dark"] { --app-statusbar-bg: #000000; }
+.screen-center { padding: var(--app-safe-top) var(--app-safe-right) var(--app-safe-bottom) var(--app-safe-left); }
+.auth-screen, .approval-screen {
+  padding: max(24px, var(--app-safe-top)) max(24px, var(--app-safe-right)) max(24px, var(--app-safe-bottom)) max(24px, var(--app-safe-left));
+}
+.topbar {
+  min-height: calc(var(--app-header-height) + var(--app-safe-top));
+  padding-top: calc(8px + var(--app-safe-top));
+  background:
+    linear-gradient(var(--app-statusbar-bg), var(--app-statusbar-bg)) top / 100% var(--app-safe-top) no-repeat,
+    var(--surface);
+}
+.marketing-header {
+  min-height: calc(72px + var(--app-safe-top));
+  padding-top: calc(8px + var(--app-safe-top));
+  background:
+    linear-gradient(var(--app-statusbar-bg), var(--app-statusbar-bg)) top / 100% var(--app-safe-top) no-repeat,
+    var(--surface);
+}
+.app-sidebar { top: calc(var(--app-header-height) + var(--app-safe-top)); }
+.sidebar-backdrop { inset: calc(var(--app-header-height) + var(--app-safe-top)) 0 0; }
+@media (max-width: 767px) {
+  :root { --app-header-height: 60px; }
+}
+@media (max-width: 760px) {
+  .marketing-header { min-height: calc(64px + var(--app-safe-top)); }
+}
+@media (min-width: 768px) {
+  .app-sidebar {
+    min-height: calc(100vh - var(--app-header-height) - var(--app-safe-top));
+    max-height: calc(100vh - var(--app-header-height) - var(--app-safe-top));
+  }
 }

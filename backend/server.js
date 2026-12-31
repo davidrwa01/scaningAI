@@ -23,6 +23,12 @@ import {
   createScanActivitySummary,
   normalizeTimeZoneOffsetMinutes,
 } from "./scanActivity.js";
+import {
+  DEFAULT_SITE_SETTINGS,
+  SiteSettingsValidationError,
+  readSiteSettings,
+  writeSiteSettings,
+} from "./siteSettings.js";
 
 // Prevent premature UND_ERR_HEADERS_TIMEOUT during vision + structured JSON generation
 setGlobalDispatcher(
@@ -514,6 +520,10 @@ async function readPerformanceMetrics() {
 
 async function getPerformanceMetrics({ force = false } = {}) {
   return configCache.getOrLoad("performance-metrics", readPerformanceMetrics, { force });
+}
+
+async function getSiteSettings({ force = false } = {}) {
+  return configCache.getOrLoad("site-settings", readSiteSettings, { force });
 }
 
 function normalizeSubscriptionPlans(plans) {
@@ -2501,6 +2511,28 @@ app.get("/api/performance-metrics", async (req, res) => {
   }
 });
 
+app.get("/api/site-settings", async (req, res) => {
+  try {
+    res.set("Cache-Control", "public, max-age=30, s-maxage=30, stale-while-revalidate=120");
+    const result = await getSiteSettings({ force: requestForcesRefresh(req) });
+    res.json({
+      settings: result.settings,
+      source: result.source,
+      updatedAt: result.updatedAt,
+    });
+  } catch (err) {
+    console.error("Public site settings read failed:", err.code, err.message);
+    res.set("Cache-Control", "no-store");
+    if (isDatabaseRateLimitError(err)) res.set("Retry-After", "15");
+    res.json({
+      settings: DEFAULT_SITE_SETTINGS,
+      source: "default",
+      updatedAt: null,
+      degraded: true,
+    });
+  }
+});
+
 app.get("/api/payments/config", verifyUser, async (req, res) => {
   try {
     const config = await getPaymentConfig({ force: requestForcesRefresh(req) });
@@ -3498,6 +3530,31 @@ app.put("/api/admin/performance-metrics", verifyUser, requireAdmin, async (req, 
   } catch (err) {
     sendRouteError(res, "Admin performance metrics save failed", err, "Could not save performance metrics.");
   }
+});
+
+app.get("/api/admin/site-settings", verifyUser, requireAdmin, async (req, res) => {
+  try {
+    const result = await getSiteSettings({ force: requestForcesRefresh(req) });
+    res.set("Cache-Control", "private, max-age=15");
+    res.json(result);
+  } catch (err) {
+    sendRouteError(res, "Admin site settings read failed", err, "Could not load site settings.");
+  }
+});
+
+app.put("/api/admin/site-settings", verifyUser, requireAdmin, async (req, res) => {
+  const input = req.body?.settings ?? req.body;
+  let result;
+  try {
+    result = await writeSiteSettings(input, req.userProfile.uid);
+  } catch (err) {
+    if (err instanceof SiteSettingsValidationError || err?.code === "INVALID_SITE_SETTINGS") {
+      return res.status(400).json({ error: err.message });
+    }
+    return sendRouteError(res, "Admin site settings save failed", err, "Could not save site settings.");
+  }
+  configCache.delete("site-settings");
+  res.json({ ok: true, ...result });
 });
 
 app.get("/api/admin/payments", verifyUser, requireAdmin, async (req, res) => {

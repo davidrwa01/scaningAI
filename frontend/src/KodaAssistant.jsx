@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, Loader2, Send, X } from "lucide-react";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
+import { useSiteSettings } from "./SiteSettingsProvider.jsx";
 
 const welcomeMessage = {
   role: "assistant",
@@ -8,6 +9,7 @@ const welcomeMessage = {
 };
 
 export default function KodaAssistant({ fbUser, apiUrl }) {
+  const { brand } = useSiteSettings();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState([welcomeMessage]);
   const [input, setInput] = useState("");
@@ -77,7 +79,7 @@ export default function KodaAssistant({ fbUser, apiUrl }) {
             <span className="koda-avatar"><Bot className="icon" /></span>
             <div className="koda-header-copy">
               <strong>koraAi</strong>
-              <span>SMART-KORAFX platform support</span>
+              <span>{brand.supportName}</span>
             </div>
             <button type="button" className="icon-button" onClick={() => setOpen(false)} aria-label="Close kodaAi">
               <X className="icon" />

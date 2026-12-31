@@ -15,7 +15,7 @@ export function ThemeProvider({ children }) {
     document.documentElement.dataset.theme = theme;
     document.querySelector('meta[name="theme-color"]')?.setAttribute(
       "content",
-      theme === "dark" ? "#09090B" : "#FFFFFF"
+      theme === "dark" ? "#000000" : "#FFFFFF"
     );
     try {
       localStorage.setItem(STORAGE_KEY, theme);
@@ -24,13 +24,10 @@ export function ThemeProvider({ children }) {
     }
 
     if (Capacitor.isNativePlatform()) {
-      const updates = [
-        StatusBar.setStyle({ style: theme === "dark" ? Style.Light : Style.Dark }),
-      ];
-      if (Capacitor.getPlatform() === "android") {
-        updates.push(StatusBar.setBackgroundColor({ color: theme === "dark" ? "#09090B" : "#FFFFFF" }));
-      }
-      Promise.all(updates).catch((error) =>
+      Promise.all([
+        StatusBar.setStyle({ style: theme === "dark" ? Style.Dark : Style.Light }),
+        StatusBar.setBackgroundColor({ color: theme === "dark" ? "#000000" : "#FFFFFF" }),
+      ]).catch((error) =>
         logFrontendError("Could not update native status bar", error)
       );
     }

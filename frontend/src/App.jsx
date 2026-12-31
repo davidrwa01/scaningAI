@@ -22,7 +22,8 @@ import InstallAppBanner from "./InstallAppBanner.jsx";
 import LandingPage from "./LandingPage.jsx";
 import usePageSeo from "./usePageSeo.js";
 import { SUBSCRIPTION_PLANS } from "./marketingContent.js";
-import { TELEGRAM_CHANNEL_URL } from "./config.js";
+import { API_URL } from "./config.js";
+import { useSiteSettings } from "./SiteSettingsProvider.jsx";
 import { formatOutcomeLabel, getOutcomeTone, hasTrackableOutcome, isOutcomeFinal } from "./outcome.js";
 import { formatScanSymbol } from "./symbol.js";
 import {
@@ -54,12 +55,6 @@ import {
 const AdminDashboard = lazy(() => import("./AdminDashboard.jsx"));
 const UserDashboard = lazy(() => import("./UserDashboard.jsx"));
 const LiveMarketChart = lazy(() => import("./LiveMarketChart.jsx"));
-const API_URL = (
-  __VERCEL_API_PROXY__
-    ? ""
-    : import.meta.env.VITE_API_URL ||
-      (import.meta.env.DEV ? "http://localhost:5000" : "")
-).replace(/\/+$/, "");
 const PROFILE_SYNC_TIMEOUT_MS = 12_000;
 const SCAN_MAX_ATTEMPTS = 3;
 const SCAN_RETRY_DELAY_MS = 4_000;
@@ -163,6 +158,8 @@ function hasFreeTrialScanAvailable(userProfile, now = Date.now()) {
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
+  const settings = useSiteSettings();
+  const { brand, links, scanner: scannerCopy, footer } = settings;
   const [fbUser, setFbUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -1132,9 +1129,9 @@ export default function App() {
       <header className="topbar">
         <a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigateTo("dashboard"); }}>
           <span className="brand-mark">
-            <img src="/logo.png" alt="SMART-KORAFX logo" className="brand-logo" />
+            <img src="/logo.png" alt={`${brand.name} logo`} className="brand-logo" />
           </span>
-          <span className="brand-name">SMART-KORAFX</span>
+          <span className="brand-name">{brand.name}</span>
         </a>
         <div className="topbar-account">
           <span className="topbar-avatar" aria-hidden="true">
@@ -1176,12 +1173,16 @@ export default function App() {
             <button className={`sidebar-link ${activeTab === "admin" ? "active" : ""}`}
               onClick={() => navigateTo("admin")}><Users className="icon" /> Admin tools</button>
           )}
-          <p className="sidebar-label">Community</p>
-          <a className="sidebar-link sidebar-telegram-link" href={TELEGRAM_CHANNEL_URL}
-            target="_blank" rel="noopener noreferrer">
-            <Send className="icon" aria-hidden="true" /> Telegram
-            <ArrowRight className="icon sidebar-telegram-arrow" aria-hidden="true" />
-          </a>
+          {links.telegram && (
+            <>
+              <p className="sidebar-label">Community</p>
+              <a className="sidebar-link sidebar-telegram-link" href={links.telegram}
+                target="_blank" rel="noopener noreferrer">
+                <Send className="icon" aria-hidden="true" /> Telegram
+                <ArrowRight className="icon sidebar-telegram-arrow" aria-hidden="true" />
+              </a>
+            </>
+          )}
           <div className="sidebar-bottom">
             <button className="sidebar-link sidebar-signout" onClick={() => {
               setSidebarOpen(false);
@@ -1232,8 +1233,8 @@ export default function App() {
         {activeTab === "scanner" && (
           <section className="scanner-page">
             <div className="page-heading">
-              <div><p className="eyebrow">SMART-KORAFX</p><h1>Chart scanner</h1>
-                <p className="muted">Analyze a chart screenshot or live market candles.</p></div>
+              <div><p className="eyebrow">{scannerCopy.eyebrow}</p><h1>{scannerCopy.title}</h1>
+                <p className="muted">{scannerCopy.description}</p></div>
               <div className="scan-count"><Activity className="icon" /><span><strong className="tabular">{Number(profile.scanCount) || 0}</strong> scans</span></div>
             </div>
             <div className={`scanner-grid${scanMode === "live" ? " scanner-grid-live" : ""}`}>
@@ -1511,18 +1512,30 @@ export default function App() {
         </main>
       </div>
       <footer className="app-footer">
-        <span className="footer-brand">SMART-KORAFX <span>·</span> AI-assisted chart intelligence</span>
+        <span className="footer-brand">{brand.name} <span>·</span> {footer.appTagline}</span>
         <nav className="social-links" aria-label="Social media">
-          <a className="social-icon" href="https://www.instagram.com/smartkora_fx/" target="_blank" rel="noreferrer" title="Instagram" aria-label="SMART-KORAFX on Instagram"><Instagram /></a>
-          <a className="social-icon" href="https://www.facebook.com/profile.php?id=61596746326165" target="_blank" rel="noreferrer" title="Facebook" aria-label="SMART-KORAFX on Facebook"><Facebook /></a>
-          <a className="social-icon" href="https://www.tiktok.com/@smart_korafx" target="_blank" rel="noreferrer" title="TikTok" aria-label="SMART-KORAFX on TikTok"><Music2 /></a>
-          <a className="social-icon" href="https://www.youtube.com/@smart-korafx" target="_blank" rel="noreferrer" title="YouTube" aria-label="SMART-KORAFX on YouTube"><Youtube /></a>
-          <a className="social-icon telegram-social" href={TELEGRAM_CHANNEL_URL} target="_blank" rel="noopener noreferrer" title="Telegram" aria-label="Join SMARTKORA on Telegram">
-            <Send />
-          </a>
-          <a className="social-icon whatsapp-social" href="https://wa.me/250799387258" target="_blank" rel="noreferrer" title="WhatsApp" aria-label="Contact SMART-KORAFX on WhatsApp">
-            <WhatsAppLogo />
-          </a>
+          {links.instagram && (
+            <a className="social-icon" href={links.instagram} target="_blank" rel="noreferrer" title="Instagram" aria-label={`${brand.name} on Instagram`}><Instagram /></a>
+          )}
+          {links.facebook && (
+            <a className="social-icon" href={links.facebook} target="_blank" rel="noreferrer" title="Facebook" aria-label={`${brand.name} on Facebook`}><Facebook /></a>
+          )}
+          {links.tiktok && (
+            <a className="social-icon" href={links.tiktok} target="_blank" rel="noreferrer" title="TikTok" aria-label={`${brand.name} on TikTok`}><Music2 /></a>
+          )}
+          {links.youtube && (
+            <a className="social-icon" href={links.youtube} target="_blank" rel="noreferrer" title="YouTube" aria-label={`${brand.name} on YouTube`}><Youtube /></a>
+          )}
+          {links.telegram && (
+            <a className="social-icon telegram-social" href={links.telegram} target="_blank" rel="noopener noreferrer" title="Telegram" aria-label={`Join ${brand.communityName} on Telegram`}>
+              <Send />
+            </a>
+          )}
+          {links.whatsapp && (
+            <a className="social-icon whatsapp-social" href={links.whatsapp} target="_blank" rel="noreferrer" title="WhatsApp" aria-label={`Contact ${brand.name} on WhatsApp`}>
+              <WhatsAppLogo />
+            </a>
+          )}
         </nav>
       </footer>
       <KodaAssistant fbUser={fbUser} apiUrl={API_URL} />
@@ -1575,6 +1588,7 @@ function AuthDialog({
   onBackToSignIn,
   onToggleMode,
 }) {
+  const { brand } = useSiteSettings();
   useEffect(() => {
     if (!open) return undefined;
     const previousOverflow = document.body.style.overflow;
@@ -1613,14 +1627,14 @@ function AuthDialog({
         <button type="button" className="auth-dialog-close" onClick={onClose} aria-label="Close sign-in dialog">
           <X className="icon" />
         </button>
-        <img className="auth-logo" src="/logo.png" alt="SMART-KORAFX" />
+        <img className="auth-logo" src="/logo.png" alt={brand.name} />
         <h1 id="auth-dialog-title">{title}</h1>
         <p className="muted auth-subtitle">
           {forgotPassword
             ? "Enter your account email and we’ll send a reset link."
             : isRegister
               ? "Create an account to continue to secure plan checkout."
-              : "Sign in to continue to your SMART-KORAFX workspace."}
+              : `Sign in to continue to your ${brand.name} workspace.`}
         </p>
         {isRegister && selectedPlanName && !forgotPassword && (
           <div className="auth-selected-plan">
@@ -1706,6 +1720,7 @@ function AuthDialog({
 }
 
 function TrialStatusBanner({ available, showStartScan = false, onStartScan, onUpgrade }) {
+  const { brand } = useSiteSettings();
   return (
     <section className={`trial-status-banner ${available ? "available" : "used"}`} aria-label="Free trial status">
       <span className="trial-status-icon" aria-hidden="true">
@@ -1716,7 +1731,7 @@ function TrialStatusBanner({ available, showStartScan = false, onStartScan, onUp
         <h2>{available ? "1 Free Trial Scan Available" : "Free trial scan used"}</h2>
         <p>
           {available
-            ? "Run one full chart analysis and preview how SMART-KORAFX scans the market."
+            ? `Run one full chart analysis and preview how ${brand.name} scans the market.`
             : "Upgrade with MTN MoMo or Binance to keep scanning and unlock your full workspace."}
         </p>
       </div>
@@ -1738,18 +1753,17 @@ function TrialStatusBanner({ available, showStartScan = false, onStartScan, onUp
 }
 
 function TrialUpgradeCard({ onUpgrade }) {
+  const { scanner } = useSiteSettings();
   return (
     <section className="trial-upgrade-card" aria-label="Upgrade to continue scanning">
       <div className="trial-upgrade-heading">
         <span className="trial-upgrade-icon" aria-hidden="true"><Lock /></span>
         <div>
           <p className="trial-upgrade-kicker">FREE TRIAL COMPLETE</p>
-          <h3>Unlock full chart scanning</h3>
+          <h3>{scanner.trialUpgradeTitle}</h3>
         </div>
       </div>
-      <p className="trial-upgrade-copy">
-        Your free trial scan has been used. Upgrade to continue scanning charts, tracking setups, and saving your history.
-      </p>
+      <p className="trial-upgrade-copy">{scanner.trialUpgradeDescription}</p>
       <div className="trial-upgrade-methods" aria-label="Accepted payment methods">
         <span>MTN MoMo</span>
         <span>Binance</span>
@@ -1763,6 +1777,7 @@ function TrialUpgradeCard({ onUpgrade }) {
 }
 
 function TrialPaywallPrompt({ onUpgrade, onDismiss }) {
+  const { scanner } = useSiteSettings();
   useEffect(() => {
     const closeOnEscape = (event) => {
       if (event.key === "Escape") onDismiss?.();
@@ -1795,9 +1810,9 @@ function TrialPaywallPrompt({ onUpgrade, onDismiss }) {
         </button>
         <span className="trial-paywall-icon" aria-hidden="true"><Lock /></span>
         <p className="trial-paywall-kicker">TRIAL ENDED</p>
-        <h3 id="trial-ended-title">Unlock your chart scanner</h3>
+        <h3 id="trial-ended-title">{scanner.paywallTitle}</h3>
         <p className="trial-paywall-message" id="trial-ended-message">
-          Please upgrade your subscription, the trial is ended.
+          {scanner.paywallMessage}
         </p>
         <div className="trial-paywall-methods" aria-label="Accepted payment methods">
           <span>MTN MoMo</span>
@@ -1818,37 +1833,42 @@ function TrialPaywallPrompt({ onUpgrade, onDismiss }) {
 }
 
 function TelegramScanLink() {
+  const { links, scanner } = useSiteSettings();
+  if (!links.telegram) return null;
   return (
     <a
       className="telegram-result-link"
-      href={TELEGRAM_CHANNEL_URL}
+      href={links.telegram}
       target="_blank"
       rel="noopener noreferrer"
     >
       <Send className="icon" aria-hidden="true" />
-      <span>See daily live setups on Telegram →</span>
+      <span>{scanner.telegramLinkLabel}</span>
     </a>
   );
 }
 
 function TelegramInlineLink() {
+  const { links, scanner } = useSiteSettings();
+  if (!links.telegram) return null;
   return (
     <a
       className="telegram-inline-link"
-      href={TELEGRAM_CHANNEL_URL}
+      href={links.telegram}
       target="_blank"
       rel="noopener noreferrer"
     >
       <Send className="icon" aria-hidden="true" />
-      <span>See daily live setups on Telegram →</span>
+      <span>{scanner.telegramLinkLabel}</span>
     </a>
   );
 }
 
 function EducationalDisclaimer() {
+  const { scanner } = useSiteSettings();
   return (
     <p className="disclaimer">
-      <strong>Educational Purposes Only:</strong> The technical analysis, price levels, and trade setups generated by FX Vision AI are powered by artificial intelligence for informational and educational purposes only. They do not constitute financial or investment advice. Foreign exchange trading carries a high level of risk; always conduct your own due diligence and manage risk responsibly.
+      <strong>{scanner.disclaimerTitle}</strong> {scanner.disclaimer}
     </p>
   );
 }

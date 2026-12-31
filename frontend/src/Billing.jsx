@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { getFriendlyErrorMessage, logFrontendError } from "./errorHandling.js";
 import { authenticatedJson, getJson } from "./apiClient.js";
+import { useSiteSettings } from "./SiteSettingsProvider.jsx";
 
 const MAX_ORIGINAL_PROOF_BYTES = 5 * 1024 * 1024;
 const MAX_COMPRESSED_PROOF_BYTES = 600 * 1024;
@@ -124,6 +125,7 @@ export default function Billing({
   lockedPage = false,
   initialPlanId = "",
 }) {
+  const { billing } = useSiteSettings();
   const [config, setConfig] = useState(null);
   const [payments, setPayments] = useState([]);
   const [subscription, setSubscription] = useState(null);
@@ -571,9 +573,9 @@ export default function Billing({
     <section className="billing-page">
       <div className="page-heading billing-heading">
         <div>
-          <p className="eyebrow">SUBSCRIPTION</p>
-          <h1>{lockedPage ? "Choose a plan" : "Plans & billing"}</h1>
-          <p className="muted">Select a plan, pay, then submit your transaction reference and receipt.</p>
+          <p className="eyebrow">{billing.eyebrow}</p>
+          <h1>{lockedPage ? billing.lockedTitle : billing.title}</h1>
+          <p className="muted">{billing.description}</p>
         </div>
         {onBack && <button className="button button-secondary" onClick={onBack}><ArrowLeft className="icon" /> Back</button>}
       </div>
